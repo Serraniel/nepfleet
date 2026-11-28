@@ -231,12 +231,14 @@ func (s *Server) listenHTTP(addr string, origins []string) error {
 	// The plain handler: changing this port's rules is for the socket only, so
 	// a page holding the token can't add its own origin.
 	allowed := func() []string { return *s.httpOrigins.Load() }
-	srv := &http.Server{Handler: guard(s.Handler(), addr, token, allowed), ReadHeaderTimeout: 5 * time.Second, MaxHeaderBytes: 16 << 10}
-	s.httpSrv, s.httpAddr, s.httpL = srv, addr, l
-	kept := keptListener{l, s}
+	conns := &connTracker{}
+	srv := &http.Server{Handler: guard(s.Handler(), addr, token, allowed), ReadHeaderTimeout: 5 * time.Second, MaxHeaderBytes: 16 << 10, ConnState: conns.hook}
+	kept := newKeptListener(l, s)
+	s.httpSrv, s.httpAddr, s.httpL, s.httpKept, s.httpConns = srv, addr, l, kept, conns
 	go func() {
-		// Serve closes l on the way out, also if srv was closed first.
-		if err := srv.Serve(kept); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		// Serve closes l on the way out, also if srv was closed first; a
+		// drain ends it with net.ErrClosed.
+		if err := srv.Serve(kept); err != nil && !errors.Is(err, http.ErrServerClosed) && !errors.Is(err, net.ErrClosed) {
 			log.Printf("control: http: %v", err)
 		}
 	}()
@@ -286,17 +288,16 @@ func (s *Server) stopHTTP() {
 	defer s.httpMu.Unlock()
 	if s.httpSrv != nil {
 		if s.handingOff.Load() {
-			// Requests running (an apply's log, say) finish first, bounded.
-			ctx, cancel := context.WithTimeout(context.Background(), handoffGrace)
-			_ = s.httpSrv.Shutdown(ctx)
-			cancel()
+			// Every request taken is answered (an apply's log runs to its
+			// end, bounded), none dropped (see drain).
+			_ = drain(s.httpSrv, s.httpKept, s.httpConns, handoffGrace)
 		}
 		_ = s.httpSrv.Close()
 		if s.handingOff.Load() {
 			// Still open (keptListener), for the next daemon.
 			s.keptHTTP, s.keptHTTPAddr = s.httpL, s.httpAddr
 		}
-		s.httpSrv, s.httpAddr, s.httpL = nil, "", nil
+		s.httpSrv, s.httpAddr, s.httpL, s.httpKept, s.httpConns = nil, "", nil, nil, nil
 	}
 	if s.inheritedHTTP != nil {
 		_ = s.inheritedHTTP.Close()
