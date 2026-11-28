@@ -177,6 +177,12 @@ func (s *Server) runTunnel(ctx context.Context, t *tunnel, name string, target r
 		if err != nil {
 			msg = err.Error()
 		}
+		// A refused login or a server cutting us off: wait long (or for an
+		// unlock), as each try counts against this computer there.
+		wait, better := s.sshOutcome(name, err)
+		if better != "" {
+			msg = better
+		}
 		t.set(TunnelDown, msg)
 		t.mu.Lock()
 		t.locked = lockedKeys(err)
@@ -184,15 +190,21 @@ func (s *Server) runTunnel(ctx context.Context, t *tunnel, name string, target r
 		if up {
 			backoff = s.retry()
 		}
+		next := backoff
+		if wait > 0 {
+			next = wait
+		}
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(backoff):
+		case <-time.After(next):
 		case <-t.kick:
 			backoff = s.retry()
 			continue // not doubled: the next wait starts short again
 		}
-		backoff = min(backoff*2, time.Minute)
+		if wait == 0 {
+			backoff = min(backoff*2, time.Minute)
+		}
 	}
 }
 
@@ -225,6 +237,9 @@ func (s *Server) connectOnce(ctx context.Context, t *tunnel, name string, target
 			return up, err
 		case <-check.C:
 			if healthy(ctx, t) {
+				if !up {
+					s.contact(name) // the SSH login worked
+				}
 				up = true
 				t.set(TunnelUp, "")
 				s.pollFeed(ctx, t, name)
@@ -260,6 +275,7 @@ func (s *Server) renewToken(ctx context.Context, t *tunnel, name string, target 
 	if err != nil {
 		return err
 	}
+	s.contact(name) // minting logged in
 	t.mu.Lock()
 	t.token = tok
 	t.minted = time.Now()
@@ -401,6 +417,11 @@ func (s *Server) disconnect(w http.ResponseWriter, r *http.Request) {
 
 // viewLocked adds the tunnel's state, which is not saved. Call with s.mu held.
 func (s *Server) viewLocked(r Remote) Remote {
+	// A failed check from before a working login is out of date: never
+	// "Connected" next to an old "last check failed".
+	if r.Error != "" && r.Contact.After(r.Checked) {
+		r.Error, r.LockedKeys = "", nil
+	}
 	r.Tunnel, r.TunnelError = TunnelOff, ""
 	if t := s.tunnels[r.Name]; t != nil {
 		r.Tunnel, r.TunnelError = t.status()
