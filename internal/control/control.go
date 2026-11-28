@@ -75,6 +75,10 @@ type Server struct {
 	Setup Setup
 	// Keys unlocks SSH keys with a passphrase.
 	Keys Keys
+	// Agent, if set, makes sure an SSH agent answers, starting a new one when
+	// the one in use died (remote.Supervisor): before an unlock, and before a
+	// tunnel connects.
+	Agent func() error
 	// Doctor runs nepfleet doctor on a remote over SSH (remote.Doctor).
 	Doctor func(context.Context, remote.Target) ([]remote.DoctorCheck, error)
 	// HostUpdates asks a remote's package manager what it has pending

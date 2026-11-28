@@ -76,15 +76,20 @@ func StartAgent(dir string) (sock string, stop func(), err error) {
 // handed on with exec (so it is still this process's child): StartOwnAgent's
 // pid and socket.
 func AdoptAgent(sock string, pid int) func() {
+	p, err := os.FindProcess(pid)
+	if err == nil {
+		// Reaped whenever it ends, killed or not (fails at once unless it is
+		// our child, which is fine).
+		go func() { _, _ = p.Wait() }()
+	}
 	return func() {
-		// Only while its socket answers: a pid of an agent that's gone may
-		// belong to something else by now.
-		if p, err := os.FindProcess(pid); err == nil && AgentReachable(sock) {
+		// Killed only while its socket answers: a pid of an agent that's gone
+		// may belong to something else by now.
+		if err == nil && AgentReachable(sock) {
 			_ = p.Kill()
-			_, _ = p.Wait() // fails unless it's our child; the kill is what counts
-			_ = os.Remove(sock)
-			_ = os.Remove(filepath.Join(filepath.Dir(sock), "ssh-agent.pid"))
 		}
+		_ = os.Remove(sock)
+		_ = os.Remove(filepath.Join(filepath.Dir(sock), "ssh-agent.pid"))
 	}
 }
 
@@ -283,6 +288,10 @@ func UnlockableKey(path string) (string, error) {
 	return resolved, nil
 }
 
+// ErrNoAgent: no SSH agent answers on SSH_AUTH_SOCK. The control daemon
+// supervises its own and starts a new one instead; the CLI says this.
+var ErrNoAgent = errors.New("no SSH agent runs: start one (or the NepFleet app), then try again")
+
 // Unlock adds a key to the agent for lifetime, with its passphrase given to
 // ssh-add through askpass (a program answering with $NEPFLEET_ASKPASS): never
 // as an argument, and only in that child's environment.
@@ -295,7 +304,7 @@ func Unlock(ctx context.Context, path, passphrase, askpass string, lifetime time
 		return ErrWrongPassphrase
 	}
 	if !AgentReachable(os.Getenv("SSH_AUTH_SOCK")) {
-		return errors.New("no SSH agent runs: start one (or the NepFleet app), then try again")
+		return ErrNoAgent
 	}
 	once, err := os.CreateTemp("", "nepfleet-askpass-")
 	if err != nil {

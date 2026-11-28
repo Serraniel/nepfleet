@@ -4,10 +4,12 @@ package control
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -28,6 +30,16 @@ func TestUnlockRetriesTunnel(t *testing.T) {
 			return &remote.Report{Kernel: "Linux", Target: tg.String(), NepFleetRunning: true}, nil
 		}}
 	s.Keys = Keys{Askpass: "/usr/bin/nepfleet", Unlock: func(*http.Request, string, string, string) error { return nil }}
+	// The agent is looked after before each try and each unlock.
+	var agentChecks atomic.Int32
+	var agentErr atomic.Pointer[error]
+	s.Agent = func() error {
+		agentChecks.Add(1)
+		if e := agentErr.Load(); e != nil {
+			return *e
+		}
+		return nil
+	}
 	if err := s.Load(); err != nil {
 		t.Fatal(err)
 	}
@@ -61,4 +73,13 @@ func TestUnlockRetriesTunnel(t *testing.T) {
 		t.Fatalf("unlock: %d %s", rec.Code, rec.Body)
 	}
 	waitFor(t, "the tunnel", func() bool { return tunnelState() == TunnelUp })
+	if n := agentChecks.Load(); n < 3 { // two tries and the unlock
+		t.Errorf("the agent was checked %d times", n)
+	}
+	// No agent can be started: the unlock says so, not "no SSH agent runs".
+	noAgent := errors.New("NepFleet couldn't start an SSH agent")
+	agentErr.Store(&noAgent)
+	if rec := do(http.MethodPost, "/v1/keys/unlock", `{"path":"/home/me/.ssh/id_rsa","passphrase":"right"}`); rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), "couldn't start an SSH agent") {
+		t.Errorf("unlock without an agent: %d %s", rec.Code, rec.Body)
+	}
 }

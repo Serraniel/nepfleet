@@ -46,6 +46,12 @@ func (s *Server) keyRoutes(mux *http.ServeMux) {
 			fail(w, http.StatusServiceUnavailable, "this daemon can't unlock keys")
 			return
 		}
+		if s.Agent != nil {
+			if err := s.Agent(); err != nil {
+				fail(w, http.StatusServiceUnavailable, err.Error())
+				return
+			}
+		}
 		s.Keys.mu.Lock()
 		err := s.Keys.Unlock(r, req.Path, req.Passphrase, s.Keys.Askpass)
 		if errors.Is(err, remote.ErrWrongPassphrase) {

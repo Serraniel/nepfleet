@@ -146,31 +146,52 @@ func cmdControl(args []string, stdout, stderr io.Writer) error {
 		return err
 	}
 	// Keys with a passphrase need an agent: the session's, or our own. Our own
-	// outlives a handover, keys and all: the next daemon adopts it.
+	// outlives a handover, keys and all: the next daemon adopts it. Either
+	// way it is supervised: one that dies is replaced by a new one of ours.
 	next := handoff{AuthSock: os.Getenv("SSH_AUTH_SOCK")}
+	agent := &remote.Supervisor{Dir: controlDir()}
 	switch {
 	case h != nil && h.AgentPID != 0 && remote.AgentReachable(h.AgentSock):
 		// The daemon before had its own agent, with the keys unlocked in it:
 		// keep that one, even if the session's agent can be reached by now.
-		next.AgentSock, next.AgentPID = h.AgentSock, h.AgentPID
-		_ = os.Setenv("SSH_AUTH_SOCK", h.AgentSock)
-		defer remote.AdoptAgent(h.AgentSock, h.AgentPID)()
-	case !remote.AgentReachable(next.AuthSock):
-		sock, pid, stopAgent, err := remote.StartOwnAgent(controlDir())
-		if err != nil {
-			fmt.Fprintf(stderr, "nepfleet control: no SSH agent (%v); keys with a passphrase can't be unlocked\n", err)
-		} else {
-			if pid == 0 && h != nil && h.AgentPID != 0 && h.AgentSock == sock {
-				pid, stopAgent = h.AgentPID, remote.AdoptAgent(sock, h.AgentPID)
-			}
-			next.AgentSock, next.AgentPID = sock, pid
-			_ = os.Setenv("SSH_AUTH_SOCK", sock)
-			defer stopAgent() // not on a handover: exec runs no deferred calls
-		}
+		agent.Use(h.AgentSock, h.AgentPID, remote.AdoptAgent(h.AgentSock, h.AgentPID))
+	case remote.AgentReachable(next.AuthSock):
+		agent.Use(next.AuthSock, 0, nil)
 	}
+	ensureAgent := func() error {
+		replaced, err := agent.Ensure()
+		if err != nil {
+			log.Printf("control: no SSH agent: %v", err)
+			return fmt.Errorf("NepFleet couldn't start an SSH agent for keys with a passphrase: %w", err)
+		}
+		if replaced != "" {
+			sock, _ := agent.Agent()
+			log.Printf("control: %s stopped answering; started a new one at %s (keys must be unlocked again)", replaced, sock)
+		}
+		return nil
+	}
+	if err := ensureAgent(); err != nil {
+		fmt.Fprintf(stderr, "nepfleet control: %v; it tries again when a key is unlocked\n", err)
+	}
+	defer agent.Stop() // not on a handover: exec runs no deferred calls
+	s.Agent = ensureAgent
 	s.Keys = control.Keys{Askpass: exe, Unlock: func(r *http.Request, path, passphrase, askpass string) error {
-		return remote.Unlock(r.Context(), path, passphrase, askpass, remote.KeyLifetime)
+		err := remote.Unlock(r.Context(), path, passphrase, askpass, remote.KeyLifetime)
+		if errors.Is(err, remote.ErrNoAgent) {
+			// It died just now: a new one, and once more.
+			if err := ensureAgent(); err != nil {
+				return err
+			}
+			err = remote.Unlock(r.Context(), path, passphrase, askpass, remote.KeyLifetime)
+		}
+		return err
 	}}
+	// Also when nothing asks: a dead agent shows as locked keys soon after.
+	go func() {
+		for range time.Tick(5 * time.Second) {
+			_ = ensureAgent()
+		}
+	}()
 	// Serve ends on a signal, POST /v1/stop, or a handover; a failed handover
 	// serves again, so each round has its own context.
 	var stopServe atomic.Pointer[context.CancelFunc]
@@ -235,6 +256,12 @@ func cmdControl(args []string, stdout, stderr io.Writer) error {
 		}
 		// Gone on success; on failure (the binary missing mid-update, say)
 		// this daemon carries on, with its listeners, tunnels and agent.
+		// The agent in use now: it may have been replaced since the start.
+		if sock, pid := agent.Agent(); pid != 0 {
+			next.AgentSock, next.AgentPID = sock, pid
+		} else {
+			next.AgentSock, next.AgentPID = "", 0
+		}
 		err = execHandoff(exe, next, lock, s)
 		log.Printf("control: restarting into the nepfleet installed now failed, so this daemon carries on: %v", err)
 		handingOff.Store(false)
