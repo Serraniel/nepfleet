@@ -67,23 +67,6 @@ func (s *Server) handoffError() string {
 	return ""
 }
 
-// keptListener stays open when the daemon hands over to the binary installed
-// now: Close then only ends Accept, and the next daemon accepts on it. Clients
-// connecting meanwhile wait in the backlog instead of being refused.
-type keptListener struct {
-	net.Listener
-	s *Server
-}
-
-func (l keptListener) Close() error {
-	if l.s.handingOff.Load() {
-		if d, ok := l.Listener.(interface{ SetDeadline(time.Time) error }); ok {
-			return d.SetDeadline(time.Unix(1, 0))
-		}
-	}
-	return l.Listener.Close()
-}
-
 // TryStop begins stopping unless a setup runs: from then on no setup starts.
 func (s *Server) TryStop() error {
 	s.Setup.mu.Lock()

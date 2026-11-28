@@ -112,6 +112,8 @@ type Server struct {
 	handingOff        atomic.Bool
 	sockL             net.Listener
 	httpL             net.Listener
+	httpKept          *keptListener
+	httpConns         *connTracker
 	keptHTTP          net.Listener
 	keptHTTPAddr      string
 	inheritedHTTP     net.Listener
@@ -412,10 +414,12 @@ func Listen(socket string) (net.Listener, error) {
 // Serve runs the API until ctx ends: on the socket, and on the guarded loopback
 // port for browsers if it was turned on.
 func (s *Server) Serve(ctx context.Context, l net.Listener) error {
-	srv := &http.Server{Handler: s.SocketHandler(), ReadHeaderTimeout: 5 * time.Second}
+	var conns connTracker
+	srv := &http.Server{Handler: s.SocketHandler(), ReadHeaderTimeout: 5 * time.Second, ConnState: conns.hook}
 	errc := make(chan error, 1)
 	s.sockL = l
-	go func() { errc <- srv.Serve(keptListener{l, s}) }()
+	kept := newKeptListener(l, s)
+	go func() { errc <- srv.Serve(kept) }()
 	s.startSavedHTTP()
 	defer s.stopHTTP()
 	s.startSaved()
@@ -431,9 +435,8 @@ func (s *Server) Serve(ctx context.Context, l net.Listener) error {
 		if s.handingOff.Load() {
 			grace = handoffGrace
 		}
-		shutdown, cancel := context.WithTimeout(context.Background(), grace)
-		defer cancel()
-		if err := srv.Shutdown(shutdown); err != nil {
+		// Every request taken is answered, also those read only now (see drain).
+		if err := drain(srv, kept, &conns, grace); err != nil {
 			log.Printf("control: %v", err)
 			_ = srv.Close()
 		}
