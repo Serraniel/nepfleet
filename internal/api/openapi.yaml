@@ -113,6 +113,22 @@ paths:
             application/json:
               schema: { type: object }
         "401": { $ref: "#/components/responses/Unauthorized" }
+  /api/v1/stacks/{name}:
+    get:
+      tags: [stacks]
+      operationId: getStack
+      summary: One stack, as the list has it
+      description: Needs the read scope. With its problems, as in the list.
+      parameters:
+        - { $ref: "#/components/parameters/StackName" }
+      responses:
+        "200":
+          description: The stack
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/StackInfo" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
   /api/v1/stacks/{name}/plan:
     get:
       tags: [stacks]
@@ -133,6 +149,21 @@ paths:
               schema: { $ref: "#/components/schemas/Plan" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "404": { $ref: "#/components/responses/NotFound" }
+        "422":
+          description: >-
+            It can't be planned for a reason its owner fixes: values that don't fit the template's
+            inputs, or a template that can't be used. Other errors are a 500 with a generic text;
+            the details go to the server's log.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [error]
+                properties:
+                  error: { type: string, description: "e.g. sure: ADMIN_EMAIL is required" }
+                  problems:
+                    type: array
+                    items: { $ref: "#/components/schemas/StackProblem" }
   /api/v1/stacks/{name}/apply:
     post:
       tags: [stacks]
@@ -1797,6 +1828,35 @@ components:
               from: { type: string }
               value: { type: string }
               secret: { type: string }
+        problems:
+          type: array
+          description: >-
+            What keeps it from being planned or updated, from the server's last plan or reconcile
+            round while the stack's files are unchanged since. Absent when it's fine, when nothing
+            looked yet, and on servers before this field.
+          items: { $ref: "#/components/schemas/StackProblem" }
+    StackProblem:
+      type: object
+      required: [kind, message]
+      properties:
+        kind:
+          type: string
+          enum: [missing-input, template, plan, update-blocked]
+          description: >-
+            missing-input: required inputs have no value (inputs names them); template: the
+            template can't be used, e.g. invalid or it needs a newer NepFleet; plan: any other
+            reason it can't be planned; update-blocked: a template update or a plan waits for a
+            person's decision, e.g. a new major version with a migration.
+        message: { type: string }
+        inputs:
+          type: array
+          description: For missing-input, the inputs without a value.
+          items:
+            type: object
+            required: [name]
+            properties:
+              name: { type: string }
+              title: { type: string }
     HistoryEntry:
       type: object
       required: [commit, date, author, subject]

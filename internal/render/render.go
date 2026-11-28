@@ -152,7 +152,7 @@ func Render(in Input) (*Output, error) {
 			in.Stack = withHostDomain(in)
 		}
 		if err := values(in, env, out); err != nil {
-			return nil, err
+			return nil, &InputError{Err: err}
 		}
 		// Before the files are substituted: they may use it too.
 		env["NEPFLEET_URL"] = stackURL(in, env)
@@ -277,6 +277,15 @@ func withHostDomain(in Input) *fleet.Stack {
 	return in.Stack
 }
 
+// InputError is a stack's values not fitting its template's inputs: one
+// required has no value, one has the wrong form. It names inputs and the
+// values of ones that aren't secret (stack.yaml has them anyway), never a
+// secret's value, so a client may be told.
+type InputError struct{ Err error }
+
+func (e *InputError) Error() string { return e.Err.Error() }
+func (e *InputError) Unwrap() error { return e.Err }
+
 // values validates stack values against the template's inputs and fills env.
 func values(in Input, env map[string]string, out *Output) error {
 	t := in.Template
@@ -327,6 +336,10 @@ func values(in Input, env map[string]string, out *Output) error {
 			v = p
 		}
 		if err := CheckInput(inp, v); err != nil {
+			if out.Secret[inp.Name] {
+				// Another stack's secret: the message must not quote it.
+				err = fmt.Errorf("the value from %s does not have the expected format%s", raw.From, patternHint(inp))
+			}
 			errs = append(errs, fmt.Errorf("%s: %w", inp.Name, err))
 		}
 		env[inp.Name] = v

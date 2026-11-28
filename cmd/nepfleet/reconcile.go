@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Serraniel/nepfleet/internal/api"
 	"github.com/Serraniel/nepfleet/internal/deploy"
 	"github.com/Serraniel/nepfleet/internal/fleet"
 	"github.com/Serraniel/nepfleet/internal/notify"
@@ -156,7 +157,8 @@ func (r *reconciler) once(ctx context.Context) bool {
 		// A newer template: auto stacks move to it within a major version,
 		// with its image updates; the rest is announced once.
 		takeUpdates := false
-		if moved, err := r.templateMove(e, s, synced); err != nil {
+		moved, blocked, err := r.templateMove(e, s, synced)
+		if err != nil {
 			fmt.Fprintf(r.log, "reconcile: %s: template: %v\n", name, err)
 		} else if moved {
 			if s, err = e.fleet.LoadStack(name); err != nil {
@@ -165,18 +167,33 @@ func (r *reconciler) once(ctx context.Context) bool {
 			}
 			takeUpdates = true
 		}
+		// What a person has to fix, for the Stacks list: of these files.
+		files := stackFingerprint(s.Dir)
+		var update []api.StackProblem
+		if blocked != "" {
+			update = append(update, api.StackProblem{Kind: api.ProblemUpdateBlocked, Message: blocked})
+		}
 		if s.Spec.Apply != "auto" {
+			// Not planned here; what's wrong without planning still shows.
+			stackProblems.setPlan(s.Dir, files, templateProblems(e, s))
+			stackProblems.setUpdate(s.Dir, files, update)
 			continue
 		}
 		e.updateLock = takeUpdates
 		p, _, err := e.preparePlan(ctx, s, io.Discard)
 		e.updateLock = false
+		stackProblems.setPlan(s.Dir, files, planProblems(e, s, err))
 		if err != nil {
+			stackProblems.setUpdate(s.Dir, files, update)
 			r.hold(e, name, "error:"+err.Error(), notify.Event{Name: "apply.pending", Severity: notify.Warning, Stack: name,
 				Title: name + " can't be planned", Message: cleanReason(err, e.fleet.Dir)})
 			continue
 		}
 		pl := p.plan
+		if reason := needsPerson(pl); reason != "" && !pl.First && !pl.Empty() {
+			update = append(update, api.StackProblem{Kind: api.ProblemUpdateBlocked, Message: reason + ": review its plan and apply it."})
+		}
+		stackProblems.setUpdate(s.Dir, files, update)
 		// Never applied: creating a stack is a person's step.
 		if pl.First || pl.Empty() {
 			r.release(name)
@@ -217,16 +234,18 @@ func (r *reconciler) once(ctx context.Context) bool {
 // templateMove moves an auto stack to a newer template version of the same
 // major, committing the new pin, and reports whether it did. A newer major,
 // a manual stack, or a repository that syncs from origin (the move belongs
-// there) is announced once instead.
-func (r *reconciler) templateMove(e *env, s *fleet.Stack, synced bool) (bool, error) {
+// there) is announced once instead. blocked says why an update waits for a
+// person's decision: a new major, or an auto stack whose move belongs to
+// origin. A manual stack's same-major update is the person's to take anyway.
+func (r *reconciler) templateMove(e *env, s *fleet.Stack, synced bool) (moved bool, blocked string, err error) {
 	u, err := e.newerTemplate(s)
 	if err != nil || u == nil {
-		return false, err
+		return false, "", err
 	}
 	name := s.Metadata.Name
 	if s.Spec.Apply == "auto" && u.sameMajor && !synced {
 		fmt.Fprintf(r.log, "reconcile: %s: template %s %s → %s\n", name, s.Spec.Template.Name, u.from, u.to)
-		return true, e.moveTemplate(s, u, reconcileAuthor)
+		return true, "", e.moveTemplate(s, u, reconcileAuthor)
 	}
 	why := "review it and set spec.template.version to " + u.to
 	switch {
@@ -238,7 +257,10 @@ func (r *reconciler) templateMove(e *env, s *fleet.Stack, synced bool) (bool, er
 	r.hold(e, name+"#template", u.to, notify.Event{Name: "update.available", Severity: notify.Info, Stack: name,
 		Title:   fmt.Sprintf("%s: template %s %s is out", name, s.Spec.Template.Name, u.to),
 		Message: fmt.Sprintf("It runs %s; %s.", u.from, why)})
-	return false, nil
+	if !u.sameMajor || (s.Spec.Apply == "auto" && synced) {
+		blocked = fmt.Sprintf("Template %s %s is out (it runs %s): %s.", s.Spec.Template.Name, u.to, u.from, why)
+	}
+	return false, blocked, nil
 }
 
 // needsPerson says why a plan can't apply by itself, or "".

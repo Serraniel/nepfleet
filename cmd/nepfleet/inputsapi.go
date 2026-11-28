@@ -62,6 +62,11 @@ func stackInputsAPI(c common, stack string) ([]api.StackInput, error) {
 	if err != nil || tpl == nil {
 		return nil, err
 	}
+	return stackInputsOf(e, s, tpl)
+}
+
+// stackInputsOf lists tpl's inputs as s sets them.
+func stackInputsOf(e *env, s *fleet.Stack, tpl *template.Template) ([]api.StackInput, error) {
 	secrets, err := e.store.Load(filepath.Join(s.Dir, fleet.SecretsFile))
 	if err != nil {
 		return nil, err

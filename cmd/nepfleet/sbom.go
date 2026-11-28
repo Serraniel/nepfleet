@@ -304,7 +304,7 @@ func sbomAPI(ctx context.Context, c common, stack string, allow func(string) boo
 		p, err := e.prepare(s)
 		if err != nil {
 			if stack != "" {
-				return nil, err
+				return nil, unplannable(e, s, err)
 			}
 			continue // the fleet's document lists what renders
 		}
