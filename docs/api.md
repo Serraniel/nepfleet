@@ -25,6 +25,7 @@ The server describes itself in [OpenAPI 3.1](../internal/api/openapi.yaml) at `G
 | `POST /api/v1/stacks/{name}/apply` | apply | starts applying the reviewed plan: `{"plan": "<id>", "confirmDestructive": false, "updateLock": false}` → `202` with a job |
 | `POST /api/v1/stacks/{name}/rollback` | apply | starts rolling back to a commit from the stack's history: `{"commit": "<full ID>", "confirmDestructive": false}` → `202` with a job |
 | `GET /api/v1/stacks/{name}/backups`, `POST /api/v1/stacks/{name}/restore` | edit | the volume-backup archives of the stack's host (`{folder, archives, volumes}`), and restoring from one as `nepfleet restore` does, as a job: `{"archive", "volumes", "confirm": "<stack name>"}` → `202`. The archive is read through a helper container, so the server needn't mount the folder. Safety copies are kept. People need a recent verification |
+| `GET /api/v1/stacks/{name}/removal`, `DELETE /api/v1/stacks/{name}` | edit | what removing the stack does (its `id`, steps, volumes, DNS records, monitors, tokens, and what refuses it), and the removal as a job: `{"plan": "<id>", "skipBackup": false, "deleteData": false, "confirm": "<stack name>", "force": false}` → `202`; see [Removing](#removing). People need a recent verification |
 | `POST /api/v1/updates/run` | apply | runs `nepfleet updates apply` now, as a job: `{"now": false}` (true ignores `spec.updates.window`) → `202` with a job of kind `updates` and no stack. Needs a token not limited to stacks; such jobs are only readable by those, too |
 | `GET /api/v1/events?after=0&limit=100` | read | notification events newer than an ID, oldest first (at most 500); a token limited to stacks sees only those, and no host-wide events |
 | `GET /metrics` | read | Prometheus metrics: the server, its number of stacks, and when each stack last had each event, such as `apply.rolled_back`. Give Prometheus a read token with `authorization.credentials_file` |
@@ -161,6 +162,18 @@ With TLS on, the server allows TLS 1.2 and newer and sends HSTS.
 
 - **Nothing half done:** if the plan has destructive changes you didn't confirm, or anything else fails before the commit, the directory goes back as it was. The stack's directory must have no uncommitted changes.
 - **After the commit:** if the apply itself fails, the commit stays, and the job says so. Roll back again, or fix it forward.
+
+## Removing
+
+1. **Get the plan:** `GET …/removal`. Show its `steps`, the `volumes`, `dns` and `dnsManual`, and its `refused` and `blocked` reasons.
+2. **Send back its `id`:** `DELETE /api/v1/stacks/{name}` with `{"plan": "<id>"}`.
+   - The backup is on unless `"skipBackup": true`.
+   - `"deleteData": true` deletes the volumes, and needs `"confirm"` set to the stack's name; otherwise `409`.
+   - `"force": true` removes a system stack that `blocked` says others need. `refused` reasons have no override.
+   - A plan that changed, a refused removal, or another operation running gets `409`, with the reason as the body.
+3. **Poll the job** as for an apply. Its `result` is the report: `commit`, `backup` (the archive's path), and `removed`, `kept` and `warnings`, one line each. The report is there also when the job fails partway.
+
+What the removal does is in [Removing a stack](removing.md).
 
 ## Commits
 

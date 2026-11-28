@@ -143,6 +143,29 @@ func (p *PocketID) Ensure(ctx context.Context, c Client) error {
 	return nil
 }
 
+// Remove implements Provider.
+func (p *PocketID) Remove(ctx context.Context, c Client) (bool, error) {
+	raw, err := p.client(ctx, c.ID)
+	if errors.Is(err, errNotFound) {
+		return false, nil
+	} else if err != nil {
+		return false, err
+	}
+	var have struct {
+		Description string `json:"description"`
+	}
+	if err := json.Unmarshal(raw, &have); err != nil {
+		return false, fmt.Errorf("pocket-id: reading client %s: %w", c.ID, err)
+	}
+	if have.Description != c.Description {
+		return false, nil // not the client NepFleet made, or changed by hand since
+	}
+	if err := p.do(ctx, http.MethodDelete, p.clientPath(c.ID), nil, nil); err != nil && !errors.Is(err, errNotFound) {
+		return false, fmt.Errorf("pocket-id: deleting client %s: %w", c.ID, err)
+	}
+	return true, nil
+}
+
 // knowsSecret: an active secret of the client starts like the stored one.
 // Pocket ID keeps only a hash and the first characters, so this is as
 // close as the API lets anyone check.

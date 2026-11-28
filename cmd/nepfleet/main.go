@@ -81,7 +81,8 @@ Usage:
   nepfleet mirror                       push origin's branches and tags to fleet.yaml's spec.mirrors (no force, no deletes)
   nepfleet history <stack>              versions of a stack in the fleet repository
   nepfleet restore <stack> --archive F  put a stack's volumes back from a volume-backup archive
-  nepfleet rollback <stack> [commit]    restore an earlier version, commit and apply
+  nepfleet rollback <stack> [commit]    restore an earlier version, commit and apply (also brings back a removed stack)
+  nepfleet remove <stack>               remove a stack: backup, containers, directory (one commit), DNS records, tokens; data on request (shows a plan first)
   nepfleet import compose [project...]  adopt running Compose projects (lists them without args)
   nepfleet import portainer --url URL [stack...]  adopt Portainer stacks (token in PORTAINER_TOKEN or prompted)
   nepfleet template validate <path>...  validate templates (searches recursively)
@@ -203,6 +204,8 @@ func run(args []string, stdout, stderr io.Writer) error {
 		return cmdMirror(args[1:], stdout, stderr)
 	case "rollback":
 		return cmdRollback(args[1:], stdout, stderr)
+	case "remove":
+		return cmdRemove(args[1:], stdout, stderr)
 	case "import":
 		return cmdImport(args[1:], stdout, stderr)
 	}
@@ -541,6 +544,10 @@ func serve(args []string, stderr io.Writer) error {
 		Backups: func(ctx context.Context, stack string) (api.Backups, error) { return backupsAPI(ctx, c, stack) },
 		StartRestore: func(_ context.Context, stack, archive string, volumes []string, by string) (func(io.Writer) error, error) {
 			return startRestore(applyCtx, c, stack, archive, volumes, by)
+		},
+		RemovalPlan: func(ctx context.Context, stack string) (api.RemovalPlan, error) { return removalPlanAPI(ctx, c, stack) },
+		StartRemove: func(_ context.Context, stack string, req api.RemoveRequest, by string) (api.RemoveFunc, error) {
+			return startRemoval(applyCtx, c, stack, req, by)
 		},
 		Match: func(_ context.Context, stack, source string) (api.TemplateMatches, error) {
 			return matchAPI(c, stack, source)

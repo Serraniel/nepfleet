@@ -146,6 +146,11 @@ type Options struct {
 	// restores its volumes from one, answering the run to start as a job.
 	Backups      func(ctx context.Context, stack string) (Backups, error)
 	StartRestore func(ctx context.Context, stack, archive string, volumes []string, by string) (func(log io.Writer) error, error)
+	// RemovalPlan is what removing a stack does; StartRemove checks the
+	// request against it (ErrPlanChanged, RefusedError, ErrBusy) and answers
+	// the removal to run as a job.
+	RemovalPlan func(ctx context.Context, stack string) (RemovalPlan, error)
+	StartRemove func(ctx context.Context, stack string, req RemoveRequest, by string) (RemoveFunc, error)
 	// Match is which templates of a source run a plain stack's images.
 	Match func(ctx context.Context, stack, source string) (TemplateMatches, error)
 	// Render is what a stack renders to, secrets masked, as nepfleet render.
@@ -321,6 +326,7 @@ func Handler(o Options) http.Handler {
 	}))
 	js := newJobs()
 	registerRestore(mux, o, l, js)
+	registerRemove(mux, o, l, js)
 	mux.HandleFunc("POST /api/v1/stacks/{name}/apply", requireAuth(o, l, auth.ScopeApply, forStack(auth.ScopeApply, func(w http.ResponseWriter, r *http.Request, name string) {
 		if o.StartApply == nil {
 			http.Error(w, "no fleet", http.StatusServiceUnavailable)

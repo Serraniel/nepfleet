@@ -1299,11 +1299,13 @@ func cmdHistory(args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	s, err := e.fleet.LoadStack(fs.Arg(0))
-	if err != nil {
+	var rel string
+	if s, err := e.fleet.LoadStack(fs.Arg(0)); err == nil {
+		rel = relTo(e.fleet.Dir, s.Dir)
+	} else if rel, _, _ = removedStack(e.fleet.Dir, fs.Arg(0)); rel == "" {
 		return err
 	}
-	entries, err := e.history(s, *n)
+	entries, err := e.historyAt(fs.Arg(0), rel, *n)
 	if err != nil {
 		return err
 	}
@@ -1319,8 +1321,14 @@ func cmdHistory(args []string, stdout, stderr io.Writer) error {
 
 // history lists the last n commits that touched a stack, newest first.
 func (e *env) history(s *fleet.Stack, n int) ([]api.HistoryEntry, error) {
-	applied, _ := deploy.Applied(deploy.StackDir(e.stateDir, s.Metadata.Name))
-	out, err := gitOut(e.fleet.Dir, "log", fmt.Sprintf("-n%d", n), "--format=%H%x1f%aI%x1f%an%x1f%s", "--", relTo(e.fleet.Dir, s.Dir))
+	return e.historyAt(s.Metadata.Name, relTo(e.fleet.Dir, s.Dir), n)
+}
+
+// historyAt lists the last n commits that touched rel, the directory of
+// stack name (also a removed one), newest first.
+func (e *env) historyAt(name, rel string, n int) ([]api.HistoryEntry, error) {
+	applied, _ := deploy.Applied(deploy.StackDir(e.stateDir, name))
+	out, err := gitOut(e.fleet.Dir, "log", fmt.Sprintf("-n%d", n), "--format=%H%x1f%aI%x1f%an%x1f%s", "--", rel)
 	if err != nil {
 		return nil, err
 	}
@@ -1355,15 +1363,23 @@ func cmdRollback(args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	s, err := e.fleet.LoadStack(fs.Arg(0))
-	if err != nil {
-		return err
+	name := fs.Arg(0)
+	target := fs.Arg(1)
+	var rel string
+	removed := false
+	if s, err := e.fleet.LoadStack(name); err == nil {
+		rel = relTo(e.fleet.Dir, s.Dir)
+	} else {
+		// A removed stack comes back from the last commit that had it.
+		var last string
+		if rel, last, removed = removedStack(e.fleet.Dir, name); !removed {
+			return err
+		}
+		target = cmp.Or(target, last)
 	}
-	rel := relTo(e.fleet.Dir, s.Dir)
 	if out, _ := gitOut(e.fleet.Dir, "status", "--porcelain", "--", rel); out != "" {
 		return fmt.Errorf("%s has uncommitted changes; commit or discard them first", rel)
 	}
-	target := fs.Arg(1)
 	if target == "" {
 		log, err := gitOut(e.fleet.Dir, "log", "-n2", "--format=%H", "--", rel)
 		if err != nil {
@@ -1371,7 +1387,7 @@ func cmdRollback(args []string, stdout, stderr io.Writer) error {
 		}
 		commits := strings.Fields(log)
 		if len(commits) < 2 {
-			return fmt.Errorf("%s has no earlier version to roll back to", s.Metadata.Name)
+			return fmt.Errorf("%s has no earlier version to roll back to", name)
 		}
 		target = commits[1]
 	}
@@ -1381,15 +1397,20 @@ func cmdRollback(args []string, stdout, stderr io.Writer) error {
 	}
 	short = strings.TrimSpace(short)
 	// Replace the directory with its content at target (files added since are removed).
-	if _, err := gitOut(e.fleet.Dir, "rm", "-r", "-q", "--", rel); err != nil {
-		return err
+	if !removed {
+		if _, err := gitOut(e.fleet.Dir, "rm", "-r", "-q", "--", rel); err != nil {
+			return err
+		}
 	}
 	if _, err := gitOut(e.fleet.Dir, "checkout", target, "--", rel); err != nil {
 		return err
 	}
 	fmt.Fprintf(stdout, "%s restored to %s\n", rel, short)
 	if !*noCommit {
-		msg := fmt.Sprintf("revert(%s): roll back to %s", s.Metadata.Name, short)
+		msg := fmt.Sprintf("revert(%s): roll back to %s", name, short)
+		if removed {
+			msg = fmt.Sprintf("revert(%s): bring back the removed stack from %s", name, short)
+		}
 		cmd := exec.Command("git", "commit", "-m", msg, "--", rel)
 		cmd.Dir, cmd.Stdin, cmd.Stdout, cmd.Stderr = e.fleet.Dir, os.Stdin, stdout, stderr
 		if err := cmd.Run(); err != nil {
@@ -1399,14 +1420,30 @@ func cmdRollback(args []string, stdout, stderr io.Writer) error {
 	if *noApply {
 		return nil
 	}
-	applyArgs := []string{"--fleet", c.fleetDir, "--state", c.stateDir, "--host", c.host, s.Metadata.Name}
+	applyArgs := []string{"--fleet", c.fleetDir, "--state", c.stateDir, "--host", c.host, name}
 	if *yes {
 		applyArgs = append([]string{"--yes"}, applyArgs...)
 	}
 	if *confirm {
-		applyArgs = append([]string{"--confirm", s.Metadata.Name}, applyArgs...)
+		applyArgs = append([]string{"--confirm", name}, applyArgs...)
 	}
 	return cmdApply(applyArgs, stdout, stderr)
+}
+
+// removedStack finds a stack a commit removed (nepfleet remove): its
+// directory in the repository, and the commit before the removal.
+func removedStack(dir, name string) (rel, last string, ok bool) {
+	if !removeName.MatchString(name) {
+		return "", "", false
+	}
+	for _, d := range fleet.StackDirs {
+		rel := d + "/" + name
+		out, err := gitOut(dir, "log", "-n1", "--format=%H", "--diff-filter=D", "--", rel+"/stack.yaml")
+		if c := strings.TrimSpace(out); err == nil && c != "" {
+			return rel, c + "^", true
+		}
+	}
+	return "", "", false
 }
 
 func ask(w io.Writer, prompt, want string) bool {

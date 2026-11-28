@@ -1,0 +1,941 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package main
+
+import (
+	"cmp"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"maps"
+	"net/netip"
+	"os"
+	"os/exec"
+	"os/signal"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"syscall"
+	"time"
+
+	"go.yaml.in/yaml/v3"
+
+	"github.com/Serraniel/neptide/pkg/kuma"
+
+	"github.com/Serraniel/nepfleet/internal/api"
+	"github.com/Serraniel/nepfleet/internal/auth"
+	"github.com/Serraniel/nepfleet/internal/deploy"
+	"github.com/Serraniel/nepfleet/internal/dnsrec"
+	"github.com/Serraniel/nepfleet/internal/fleet"
+	"github.com/Serraniel/nepfleet/internal/render"
+	"github.com/Serraniel/nepfleet/internal/template"
+)
+
+// Removing a stack (docs/removing.md): a plan first,
+// then, in order: an optional backup of its volumes, its containers and
+// networks, its directory in one commit, its data when asked, the DNS
+// records Caddy kept for it, a check that AutoKuma dropped its monitors,
+// and its tokens, sign-on client and working directory. Everything up to
+// the commit stops the removal when it fails; after the commit the stack is
+// gone from the fleet, and what is left over is reported.
+
+// removal is a stack's removal as planned.
+type removal struct {
+	stack *fleet.Stack
+	tpl   *template.Template // nil: a plain stack, or its template can't be loaded
+	inGit bool
+	// compose and env are the files the stack runs with on this host
+	// (nil if it never ran here).
+	compose []byte
+	env     map[string]string
+	volumes map[string]string // Docker name → compose key
+	dns     *dnsTarget
+	refs    []kuma.MonitorRef
+	tokens  []auth.Token
+	signOn  *signOnPlanned
+	plan    api.RemovalPlan
+}
+
+// dnsTarget is where the records Caddy keeps for the stack's names are.
+type dnsTarget struct {
+	caddy    *fleet.Stack
+	provider string
+	zone     string
+	names    []string
+}
+
+// The Docker queries of a removal plan, replaced in tests.
+var (
+	removalContainers = func(ctx context.Context, project, mode string) ([]string, error) {
+		args := []string{"ps", "--all", "--filter", "label=com.docker.compose.project=" + project, "--format", "{{.Names}}"}
+		if mode == "swarm" {
+			args = []string{"service", "ls", "--filter", "label=com.docker.stack.namespace=" + project, "--format", "{{.Name}}"}
+		}
+		out, err := output(ctx, args...)
+		if err != nil {
+			return nil, fmt.Errorf("listing the containers of %s: %w", project, cmdErr(err))
+		}
+		names := strings.Fields(out)
+		slices.Sort(names)
+		return names, nil
+	}
+	removalVolumes = func(_ context.Context, project, mode string) (map[string]string, error) {
+		if mode != "swarm" {
+			return projectVolumes(project)
+		}
+		out, err := exec.Command("docker", "volume", "ls", "--filter", "label=com.docker.stack.namespace="+project, "--format", "{{.Name}}").Output() //nolint:gosec // a validated stack name, no shell
+		if err != nil {
+			return nil, fmt.Errorf("listing volumes: %w", err)
+		}
+		vols := map[string]string{}
+		for _, n := range strings.Fields(string(out)) {
+			vols[n] = strings.TrimPrefix(n, project+"_")
+		}
+		return vols, nil
+	}
+	// removalDocker runs the docker commands of a removal; removalBackup
+	// takes its backup.
+	removalDocker = dockerIn
+	removalBackup = backupVolumes
+	// publicAddresses are the addresses Caddy's records point at.
+	publicAddresses = dnsrec.PublicAddresses
+	newDNSProvider  = dnsrec.New
+	// monitorWait is how long a removal waits for AutoKuma to delete the
+	// stack's monitors (its grace period is a minute).
+	monitorWait  = 2 * time.Minute
+	monitorEvery = 10 * time.Second
+)
+
+var (
+	// removeName is a stack name, as the fleet allows them.
+	removeName = regexp.MustCompile(`^[a-z0-9]([a-z0-9_-]{0,61}[a-z0-9])?$`)
+	// siteLabel is caddy_0, caddy_1, …: more sites of one service.
+	siteLabel = regexp.MustCompile(`^caddy_[0-9]+$`)
+)
+
+// removedFolder is where removals keep their backups, in the state directory.
+func removedFolder(stateDir string) string { return filepath.Join(stateDir, "removed") }
+
+// planRemoval is what removing the named stack does on this host.
+func (e *env) planRemoval(ctx context.Context, name string) (*removal, error) {
+	all, err := e.fleet.Stacks()
+	if err != nil {
+		return nil, err
+	}
+	i := slices.IndexFunc(all, func(s *fleet.Stack) bool { return s.Metadata.Name == name })
+	if i < 0 {
+		return nil, api.ErrNotFound
+	}
+	s := all[i]
+	r := &removal{stack: s, inGit: inGitRepo(e.fleet.Dir)}
+	rel := relTo(e.fleet.Dir, s.Dir)
+	p := api.RemovalPlan{Stack: name, Mode: cmp.Or(s.Spec.Mode, "compose"), Directory: rel, BackupFolder: removedFolder(e.stateDir),
+		Containers: []string{}, Volumes: []api.RemovalVolume{}, DNS: []string{}, DNSManual: []string{}, Monitors: []string{},
+		Tokens: []string{}, Blocked: []string{}, Refused: []string{}}
+	here := s.Spec.Target == "local" || s.Spec.Target == e.host
+	if !here {
+		p.Refused = append(p.Refused, fmt.Sprintf("%s runs on %s: remove it there, where its containers and volumes are", name, s.Spec.Target))
+	}
+	if r.inGit && stackDirDirty(e.fleet.Dir, rel) {
+		p.Refused = append(p.Refused, rel+" has uncommitted changes; commit or discard them first")
+	}
+	if so := e.fleet.Spec.SignOn; so != nil && so.Provider == name {
+		p.Refused = append(p.Refused, "fleet.yaml names it as the sign-on provider (spec.signOn.provider): turn sign-on off first")
+	}
+	p.Refused = append(p.Refused, referencedBy(all, name)...)
+	p.Blocked = append(p.Blocked, e.dependents(all, s)...)
+
+	if s.Spec.Template != nil {
+		r.tpl, _ = e.pinnedTemplate(s) // a template that can't load doesn't stop a removal
+	}
+	dir := deploy.StackDir(e.stateDir, name)
+	r.compose, _ = os.ReadFile(filepath.Join(dir, render.ComposeFile))
+	if raw, err := os.ReadFile(filepath.Join(dir, render.EnvFile)); err == nil {
+		r.env = render.EnvValues(raw)
+	}
+	if here {
+		if p.Containers, err = removalContainers(ctx, name, p.Mode); err != nil {
+			return nil, err
+		}
+		if r.volumes, err = removalVolumes(ctx, name, p.Mode); err != nil {
+			return nil, err
+		}
+	}
+	keep := map[string]bool{}
+	if r.tpl != nil {
+		for _, v := range r.tpl.Spec.Volumes {
+			keep[v.Name] = v.Backup
+		}
+	}
+	for _, n := range slices.Sorted(maps.Keys(r.volumes)) {
+		key := r.volumes[n]
+		b, known := keep[key]
+		// A plain stack's volumes, or one the template doesn't list, are
+		// kept in backups as volume-backup keeps them.
+		v := api.RemovalVolume{Name: n, Key: key, Backup: b || !known}
+		p.Volumes = append(p.Volumes, v)
+		p.Backup = p.Backup || v.Backup
+	}
+	switch {
+	case p.Mode == "swarm":
+		p.Backup = false
+		if len(p.Volumes) > 0 {
+			p.BackupUnavailable = "backups before a removal are for compose stacks; a swarm stack's volumes are kept on its nodes"
+		}
+	case p.Backup && len(e.fleet.Spec.Secrets.Age) > 0:
+		if _, err := exec.LookPath("age"); err != nil {
+			p.BackupUnavailable = "the age command isn't installed on this host; it encrypts the backup to the fleet's keys"
+		}
+	}
+	e.planDNS(r, &p, all)
+	if r.tpl == nil || r.tpl.Metadata.Name != "uptime-kuma" {
+		r.refs = kuma.MonitorRefs(r.compose, r.env)
+		for _, ref := range r.refs {
+			p.Monitors = append(p.Monitors, ref.Name)
+		}
+	}
+	if tokens, err := tokenStore(e.stateDir).List(); err == nil {
+		for _, t := range tokens {
+			if strings.HasPrefix(t.Name, stackTokenName(name, "")) {
+				r.tokens = append(r.tokens, t)
+				p.Tokens = append(p.Tokens, t.Name)
+			}
+		}
+	}
+	if r.tpl != nil && r.tpl.Spec.OIDC != nil && fleet.SignOnMode(e.fleet, s, true) == fleet.SignOnIntegrated {
+		// The client's ID and description need no secret: render's own
+		// secret is not kept.
+		if _, so, err := e.signOn(s, r.tpl, map[string]string{}); err == nil && so != nil {
+			r.signOn = so
+			p.SignOnClient = so.client.ID + " in " + so.stack.Metadata.Name
+		}
+	}
+	p.Steps = removalSteps(e, r, &p)
+	r.plan = p
+	r.plan.ID = removalID(p)
+	return r, nil
+}
+
+// removalID is a hash of everything the plan shows, so a request is checked
+// against the plan that was reviewed.
+func removalID(p api.RemovalPlan) string {
+	p.ID = ""
+	raw, _ := json.Marshal(p)
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:16])
+}
+
+// referencedBy names the stacks that take values from name.
+func referencedBy(all []*fleet.Stack, name string) []string {
+	var out []string
+	for _, o := range all {
+		if o.Metadata.Name == name {
+			continue
+		}
+		for _, key := range slices.Sorted(maps.Keys(o.Spec.Values)) {
+			if v := o.Spec.Values[key]; v.IsRef() && v.From == name {
+				out = append(out, fmt.Sprintf("%s takes %s from it: change that value of %s first", o.Metadata.Name, key, o.Metadata.Name))
+			}
+		}
+	}
+	return out
+}
+
+// dependents says which stacks on the same host need s, a system stack:
+// Caddy while others have sites, Uptime Kuma while others have monitors.
+func (e *env) dependents(all []*fleet.Stack, s *fleet.Stack) []string {
+	t := s.Spec.Template
+	if t == nil || (t.Name != "caddy" && t.Name != "uptime-kuma") {
+		return nil
+	}
+	var users []string
+	for _, o := range all {
+		if o == s || e.targetHost(o.Spec.Target) != e.targetHost(s.Spec.Target) {
+			continue
+		}
+		compose, env := appliedFiles(e.stateDir, o.Metadata.Name)
+		switch {
+		case t.Name == "caddy" && len(siteNames(compose, env)) > 0:
+			users = append(users, o.Metadata.Name)
+		case t.Name == "uptime-kuma" && (o.Spec.Template == nil || o.Spec.Template.Name != "uptime-kuma") && len(kuma.MonitorRefs(compose, env)) > 0:
+			users = append(users, o.Metadata.Name)
+		}
+	}
+	if len(users) == 0 {
+		return nil
+	}
+	if t.Name == "caddy" {
+		return []string{fmt.Sprintf("%s is the ingress of %s: their sites stop answering on their domains", s.Metadata.Name, strings.Join(users, ", "))}
+	}
+	return []string{fmt.Sprintf("%s has the monitors of %s: they stop being watched", s.Metadata.Name, strings.Join(users, ", "))}
+}
+
+// appliedFiles are a stack's compose file and .env values as they run on
+// this host, nil when it never ran here.
+func appliedFiles(stateDir, name string) ([]byte, map[string]string) {
+	dir := deploy.StackDir(stateDir, name)
+	compose, err := os.ReadFile(filepath.Join(dir, render.ComposeFile))
+	if err != nil {
+		return nil, nil
+	}
+	raw, _ := os.ReadFile(filepath.Join(dir, render.EnvFile))
+	return compose, render.EnvValues(raw)
+}
+
+// siteNames are the host names in a compose file's caddy labels (caddy,
+// caddy_0, …, on services or their deploy), with ${VAR} from env. Wildcards
+// and placeholders are skipped: no record is kept for them.
+func siteNames(compose []byte, env map[string]string) []string {
+	var doc struct {
+		Services map[string]struct {
+			Labels any `yaml:"labels"`
+			Deploy struct {
+				Labels any `yaml:"labels"`
+			} `yaml:"deploy"`
+		} `yaml:"services"`
+	}
+	if yaml.Unmarshal(compose, &doc) != nil {
+		return nil
+	}
+	var out []string
+	for _, svc := range doc.Services {
+		labels := labelStrings(svc.Labels)
+		maps.Copy(labels, labelStrings(svc.Deploy.Labels))
+		for k, v := range labels {
+			if k != "caddy" && !siteLabel.MatchString(k) {
+				continue
+			}
+			v = os.Expand(v, func(n string) string { return env[n] })
+			for _, addr := range strings.FieldsFunc(v, func(r rune) bool { return r == ' ' || r == ',' }) {
+				if h := siteHost(addr); h != "" && !slices.Contains(out, h) {
+					out = append(out, h)
+				}
+			}
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// siteHost is the host name of a Caddy site address, or "" for one that
+// names no single host (a wildcard, a port only, a placeholder).
+func siteHost(addr string) string {
+	addr = strings.ToLower(strings.TrimSpace(addr))
+	for _, scheme := range []string{"https://", "http://"} {
+		addr = strings.TrimPrefix(addr, scheme)
+	}
+	addr, _, _ = strings.Cut(addr, "/")
+	if h, _, ok := strings.Cut(addr, ":"); ok {
+		addr = h
+	}
+	addr = strings.TrimSuffix(addr, ".")
+	if !strings.Contains(addr, ".") || strings.ContainsAny(addr, "*{}") || !zoneRe.MatchString(addr) {
+		return ""
+	}
+	if _, err := netip.ParseAddr(addr); err == nil {
+		return ""
+	}
+	return addr
+}
+
+// planDNS finds which of the stack's names have records Caddy keeps, and
+// which to check by hand.
+func (e *env) planDNS(r *removal, p *api.RemovalPlan, all []*fleet.Stack) {
+	names := siteNames(r.compose, r.env)
+	if len(names) == 0 {
+		return
+	}
+	manual := func(why string, names ...string) {
+		for _, n := range names {
+			p.DNSManual = append(p.DNSManual, n+": "+why)
+		}
+	}
+	var caddy *fleet.Stack
+	for _, o := range all {
+		if t := o.Spec.Template; t != nil && t.Name == "caddy" && o != r.stack && e.targetHost(o.Spec.Target) == e.targetHost(r.stack.Spec.Target) {
+			caddy = o
+			break
+		}
+	}
+	if caddy == nil {
+		manual("no Caddy stack on this host keeps its DNS records; delete the record by hand if it points here", names...)
+		return
+	}
+	tpl, err := e.pinnedTemplate(caddy)
+	if err != nil {
+		manual(fmt.Sprintf("%s's template can't be read (%v); delete the record by hand if it points here", caddy.Metadata.Name, err), names...)
+		return
+	}
+	defaults := map[string]string{}
+	for _, in := range tpl.Spec.Inputs {
+		defaults[in.Name] = in.Default
+	}
+	value := func(k string) string { return cmp.Or(caddy.Spec.Values[k].Literal, defaults[k]) }
+	provider, zone := value("CADDY_DNS_PROVIDER"), value("DNS_ZONE")
+	if value("DNS_RECORDS") != "on" || provider == "" || provider == "none" {
+		manual(caddy.Metadata.Name+" doesn't keep DNS records (its \"Create the sites' DNS records\" is off), so NepFleet didn't make it; delete it by hand if it points here", names...)
+		return
+	}
+	if !slices.Contains(dnsrec.Providers, provider) {
+		manual("NepFleet can't delete records at "+provider+"; delete it by hand", names...)
+		return
+	}
+	t := &dnsTarget{caddy: caddy, provider: provider, zone: zone}
+	for _, n := range names {
+		if strings.HasSuffix(n, "."+zone) {
+			t.names = append(t.names, n)
+		} else {
+			manual(fmt.Sprintf("not under %s, the zone %s keeps records in", zone, caddy.Metadata.Name), n)
+		}
+	}
+	if len(t.names) > 0 {
+		r.dns = t
+		p.DNS = t.names
+		p.DNSProvider = provider
+	}
+}
+
+// removalSteps are what the removal does with the defaults: a backup when
+// one is due, the data kept.
+func removalSteps(e *env, r *removal, p *api.RemovalPlan) []string {
+	var steps []string
+	if p.Backup {
+		var vols []string
+		for _, v := range p.Volumes {
+			if v.Backup {
+				vols = append(vols, v.Name)
+			}
+		}
+		steps = append(steps, fmt.Sprintf("stop the stack and back up its volumes (%s) to %s", strings.Join(vols, ", "), p.BackupFolder))
+	}
+	if p.Mode == "swarm" {
+		steps = append(steps, "remove its services and networks (docker stack rm)")
+	} else {
+		steps = append(steps, "remove its containers and networks (docker compose down)")
+	}
+	if r.inGit {
+		steps = append(steps, fmt.Sprintf("remove %s in one commit, chore(%s): remove the stack (history keeps it)", p.Directory, p.Stack))
+	} else {
+		steps = append(steps, "delete "+p.Directory+" (the fleet isn't a git repository: nothing keeps it)")
+	}
+	if len(p.Volumes) > 0 {
+		var names []string
+		for _, v := range p.Volumes {
+			names = append(names, v.Name)
+		}
+		steps = append(steps, "keep its volumes, the data: "+strings.Join(names, ", "))
+	}
+	if r.dns != nil {
+		steps = append(steps, fmt.Sprintf("delete the A and AAAA records of %s at %s where they point at this host alone", strings.Join(p.DNS, ", "), p.DNSProvider))
+	}
+	if len(p.Monitors) > 0 {
+		steps = append(steps, "check that AutoKuma deleted the monitors "+strings.Join(p.Monitors, ", "))
+	}
+	if len(p.Tokens) > 0 {
+		steps = append(steps, "revoke its API tokens: "+strings.Join(p.Tokens, ", "))
+	}
+	if p.SignOnClient != "" {
+		steps = append(steps, "delete its sign-on client "+p.SignOnClient)
+	}
+	steps = append(steps, "delete its working directory "+deploy.StackDir(e.stateDir, p.Stack))
+	return steps
+}
+
+// removeOptions are what a removal was asked to do.
+type removeOptions struct {
+	backup, deleteData, force bool
+	// check, if set, sees the plan before anything happens (the API's
+	// reviewed plan ID).
+	check func(api.RemovalPlan) error
+	who   committer
+}
+
+// runRemoval removes a stack as planned, writing progress to log, and
+// reports what it did, also when it fails partway.
+func runRemoval(ctx context.Context, c common, name string, o removeOptions, log io.Writer) (api.RemovalReport, error) {
+	rep := api.RemovalReport{Removed: []string{}, Kept: []string{}, Warnings: []string{}}
+	e, err := c.open()
+	if err != nil {
+		return rep, err
+	}
+	if !removeName.MatchString(name) {
+		return rep, api.ErrNotFound
+	}
+	release, err := lockStack(e.stateDir, name)
+	if err != nil {
+		return rep, err
+	}
+	defer release()
+	r, err := e.planRemoval(ctx, name)
+	if err != nil {
+		return rep, err
+	}
+	p := r.plan
+	if err := checkRemoval(p, o); err != nil {
+		return rep, err
+	}
+	if o.check != nil {
+		if err := o.check(p); err != nil {
+			return rep, err
+		}
+	}
+	backup := o.backup && p.Backup
+	kumas, _ := e.kumas()
+	checkMonitors := len(r.refs) > 0 && len(kumas) > 0
+	steps := 3 // containers, commit, clean up
+	for _, more := range []bool{backup, backup, o.deleteData && len(p.Volumes) > 0, r.dns != nil, checkMonitors} {
+		if more {
+			steps++
+		}
+	}
+	step := 0
+	next := func(text string) {
+		step++
+		fmt.Fprintf(log, "%s: step %d/%d: %s\n", name, step, steps, text)
+	}
+	compose := []string{"compose", "--project-name", name}
+	fmt.Fprintf(log, "Remove %s\n", name)
+
+	if backup {
+		next("stop the stack")
+		if len(p.Containers) > 0 {
+			if err := removalDocker(ctx, e.stateDir, log, append(compose, "stop")...); err != nil {
+				return rep, fmt.Errorf("stopping %s: %w", name, err)
+			}
+		}
+		var vols []string
+		for _, v := range p.Volumes {
+			if v.Backup {
+				vols = append(vols, v.Name)
+			}
+		}
+		next("back up " + strings.Join(vols, ", "))
+		archive, err := removalBackup(ctx, e.fleet.Spec.Secrets.Age, vols, p.BackupFolder, name, log)
+		if err != nil {
+			if len(p.Containers) > 0 {
+				_ = removalDocker(context.WithoutCancel(ctx), e.stateDir, log, append(compose, "start")...)
+			}
+			return rep, fmt.Errorf("backing up %s, so nothing was removed (it runs again): %w", name, err)
+		}
+		rep.Backup = archive
+		fmt.Fprintf(log, "%s: backup in %s\n", name, archive)
+	}
+
+	next("remove the containers and networks")
+	if p.Mode == "swarm" {
+		if len(p.Containers) > 0 {
+			err = removalDocker(ctx, e.stateDir, log, "stack", "rm", name)
+		}
+	} else {
+		// No compose file (the state directory has none): compose finds the
+		// project by its labels, and leaves external networks such as the
+		// ingress alone.
+		err = removalDocker(ctx, e.stateDir, log, append(compose, "down", "--remove-orphans")...)
+	}
+	if err != nil {
+		return rep, fmt.Errorf("removing the containers of %s: %w", name, err)
+	}
+	if len(p.Containers) > 0 {
+		rep.Removed = append(rep.Removed, "containers: "+strings.Join(p.Containers, ", "))
+	}
+
+	next("remove " + p.Directory)
+	commit, err := removeStackDir(e.fleet.Dir, r.stack, r.inGit, o.who)
+	if err != nil {
+		return rep, fmt.Errorf("the containers of %s are removed, but its directory stays: %w", name, err)
+	}
+	rep.Commit = commit
+	if commit != "" {
+		rep.Removed = append(rep.Removed, fmt.Sprintf("%s, in commit %s (history keeps it: nepfleet rollback %s)", p.Directory, commit[:min(12, len(commit))], name))
+	} else {
+		rep.Removed = append(rep.Removed, p.Directory)
+		rep.Warnings = append(rep.Warnings, "the fleet isn't a git repository: nothing keeps the stack's files")
+	}
+
+	var errs []error
+	if o.deleteData && len(p.Volumes) > 0 {
+		next("delete the volumes")
+		for _, v := range p.Volumes {
+			if err := removalDocker(ctx, e.stateDir, log, "volume", "rm", v.Name); err != nil {
+				errs = append(errs, fmt.Errorf("deleting volume %s: %w", v.Name, err))
+				rep.Kept = append(rep.Kept, "volume "+v.Name+": deleting it failed")
+				continue
+			}
+			rep.Removed = append(rep.Removed, "volume "+v.Name)
+		}
+	} else if len(p.Volumes) > 0 {
+		var names []string
+		for _, v := range p.Volumes {
+			names = append(names, v.Name)
+		}
+		rep.Kept = append(rep.Kept, fmt.Sprintf("volumes %s, the data (to delete it: docker volume rm %s)", strings.Join(names, ", "), strings.Join(names, " ")))
+	}
+
+	if r.dns != nil {
+		next("delete the DNS records")
+		removed, kept, err := e.removeDNS(ctx, r.dns)
+		rep.Removed = append(rep.Removed, removed...)
+		rep.Kept = append(rep.Kept, kept...)
+		if err != nil {
+			rep.Warnings = append(rep.Warnings, "DNS: "+err.Error())
+		}
+	}
+	for _, m := range p.DNSManual {
+		rep.Kept = append(rep.Kept, "DNS "+m)
+	}
+
+	switch {
+	case checkMonitors:
+		next("check the Uptime Kuma monitors")
+		left, err := monitorsLeft(ctx, kumas, r.refs, monitorWait)
+		switch {
+		case err != nil:
+			rep.Warnings = append(rep.Warnings, "Uptime Kuma: "+err.Error()+"; check that the monitors "+strings.Join(p.Monitors, ", ")+" are gone")
+		case len(left) > 0:
+			for _, m := range left {
+				rep.Kept = append(rep.Kept, "monitor "+m+": AutoKuma didn't delete it; delete it in Uptime Kuma")
+			}
+		default:
+			rep.Removed = append(rep.Removed, "Uptime Kuma monitors (by AutoKuma): "+strings.Join(p.Monitors, ", "))
+		}
+	case len(r.refs) > 0:
+		rep.Warnings = append(rep.Warnings, "no Uptime Kuma to check here: the monitors "+strings.Join(p.Monitors, ", ")+" go when AutoKuma sees the containers gone")
+	}
+
+	next("revoke its tokens and clean up")
+	store := tokenStore(e.stateDir)
+	for _, t := range r.tokens {
+		if err := store.Revoke(t.ID); err != nil {
+			errs = append(errs, fmt.Errorf("revoking token %s: %w", t.Name, err))
+			continue
+		}
+		rep.Removed = append(rep.Removed, "API token "+t.Name)
+	}
+	if so := r.signOn; so != nil {
+		switch removed, err := e.removeSignOn(ctx, so); {
+		case err != nil:
+			rep.Warnings = append(rep.Warnings, fmt.Sprintf("sign-on client %s: %v; delete it in %s", so.client.ID, err, so.stack.Metadata.Name))
+		case removed:
+			rep.Removed = append(rep.Removed, "sign-on client "+p.SignOnClient)
+		default:
+			rep.Kept = append(rep.Kept, "sign-on client "+p.SignOnClient+": NepFleet didn't make it, or it was changed by hand")
+		}
+	}
+	work := deploy.StackDir(e.stateDir, name)
+	if _, err := os.Stat(work); err == nil {
+		if err := os.RemoveAll(work); err != nil {
+			errs = append(errs, fmt.Errorf("deleting the working directory: %w", err))
+		} else {
+			rep.Removed = append(rep.Removed, "working directory "+work)
+		}
+	}
+	printRemovalReport(log, name, rep)
+	return rep, errors.Join(errs...)
+}
+
+// checkRemoval refuses what the plan refuses, and what can't be done as asked.
+func checkRemoval(p api.RemovalPlan, o removeOptions) error {
+	switch {
+	case len(p.Refused) > 0:
+		return api.RefusedError{Reason: strings.Join(p.Refused, "; ")}
+	case len(p.Blocked) > 0 && !o.force:
+		return api.RefusedError{Reason: strings.Join(p.Blocked, "; ") + " (force removes it anyway)"}
+	case o.backup && p.Backup && p.BackupUnavailable != "":
+		return api.RefusedError{Reason: "no backup can be taken: " + p.BackupUnavailable + "; remove it without a backup to go on"}
+	case o.deleteData && p.Mode == "swarm" && len(p.Volumes) > 0:
+		return api.RefusedError{Reason: "a swarm stack's volumes are on its nodes: delete them there after the removal"}
+	}
+	return nil
+}
+
+// removeStackDir removes the stack's directory: in one commit of only it in
+// a git repository (git rm), else from the disk. On a failed commit the
+// directory is back as it was.
+func removeStackDir(dir string, s *fleet.Stack, inGit bool, who committer) (string, error) {
+	rel := relTo(dir, s.Dir)
+	if !inGit {
+		return "", os.RemoveAll(s.Dir)
+	}
+	if _, err := gitOut(dir, "rm", "-r", "-q", "--", rel); err != nil {
+		return "", err
+	}
+	if err := who.commit(dir, fmt.Sprintf("chore(%s): remove the stack", s.Metadata.Name), rel); err != nil {
+		_, _ = gitOut(dir, "reset", "-q", "HEAD", "--", rel)
+		_, _ = gitOut(dir, "checkout", "-q", "HEAD", "--", rel)
+		return "", err
+	}
+	// What git doesn't track (ignored files) would leave a stack directory
+	// without stack.yaml behind.
+	_ = os.RemoveAll(s.Dir)
+	head, err := gitOut(dir, "rev-parse", "HEAD")
+	return strings.TrimSpace(head), err
+}
+
+// removeDNS deletes the records of the stack's names that point at this host
+// alone, through Caddy's DNS provider and token.
+func (e *env) removeDNS(ctx context.Context, t *dnsTarget) (removed, kept []string, err error) {
+	keepAll := func(why string) []string {
+		var out []string
+		for _, n := range t.names {
+			out = append(out, "DNS "+n+": "+why)
+		}
+		return out
+	}
+	sec, err := e.store.Load(filepath.Join(t.caddy.Dir, fleet.SecretsFile))
+	if err != nil {
+		return nil, keepAll("check and delete it by hand"), fmt.Errorf("%s's DNS token can't be read: %w", t.caddy.Metadata.Name, err)
+	}
+	p, err := newDNSProvider(t.provider, sec["DNS_API_TOKEN"])
+	if err != nil {
+		return nil, keepAll("check and delete it by hand"), err
+	}
+	ours, err := publicAddresses(ctx)
+	if err != nil {
+		return nil, keepAll("check and delete it by hand if it points here"), err
+	}
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	res, err := dnsrec.Prune(ctx, p, t.zone, t.names, ours)
+	for _, d := range res.Deleted {
+		removed = append(removed, "DNS "+d+" at "+t.provider)
+	}
+	for _, k := range res.Kept {
+		kept = append(kept, "DNS "+k)
+	}
+	return removed, kept, err
+}
+
+// removeSignOn deletes the stack's client in the fleet's identity provider,
+// if NepFleet made it.
+func (e *env) removeSignOn(ctx context.Context, so *signOnPlanned) (bool, error) {
+	sec, err := e.store.Load(filepath.Join(so.stack.Dir, fleet.SecretsFile))
+	if err != nil {
+		return false, err
+	}
+	pr, err := providers[so.stack.Spec.Template.Name](so.issuer, sec)
+	if err != nil {
+		return false, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	return pr.Remove(ctx, so.client)
+}
+
+// monitorsLeft waits up to wait for AutoKuma to delete the monitors of refs
+// (by its tag) in every Kuma, and names those still there.
+func monitorsLeft(ctx context.Context, kumas []kumaInstance, refs []kuma.MonitorRef, wait time.Duration) ([]string, error) {
+	ids := map[string]bool{}
+	for _, r := range refs {
+		ids[r.ID] = true
+	}
+	deadline := time.Now().Add(wait)
+	for {
+		var left []string
+		var errs []error
+		for _, k := range kumas {
+			lctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+			c, err := kuma.Login(lctx, k.URL, k.Username, k.password, nil)
+			if err != nil {
+				cancel()
+				errs = append(errs, fmt.Errorf("%s: %w", k.Name, err))
+				continue
+			}
+			ms, err := c.Monitors(lctx)
+			c.Close()
+			cancel()
+			if err != nil {
+				errs = append(errs, fmt.Errorf("%s: %w", k.Name, err))
+				continue
+			}
+			for _, m := range ms {
+				for _, t := range m.Tags {
+					if t.Name == kuma.AutoKumaTag && ids[t.Value] {
+						left = append(left, m.Name+" in "+k.Name)
+					}
+				}
+			}
+		}
+		if len(errs) == len(kumas) {
+			return nil, errors.Join(errs...)
+		}
+		if len(left) == 0 || !time.Now().Before(deadline) {
+			return left, nil
+		}
+		select {
+		case <-ctx.Done():
+			return left, nil
+		case <-time.After(monitorEvery):
+		}
+	}
+}
+
+// dockerIn runs docker in dir.
+func dockerIn(ctx context.Context, dir string, out io.Writer, args ...string) error {
+	cmd := exec.CommandContext(ctx, "docker", args...) //nolint:gosec // fixed commands; names are validated, never run through a shell
+	cmd.Dir, cmd.Stdout, cmd.Stderr = dir, out, out
+	return cmd.Run()
+}
+
+func printRemovalPlan(w io.Writer, p api.RemovalPlan) {
+	fmt.Fprintf(w, "\nRemove %s (%s)\n", p.Stack, p.Mode)
+	for i, s := range p.Steps {
+		fmt.Fprintf(w, "  %d. %s\n", i+1, s)
+	}
+	for _, m := range p.DNSManual {
+		fmt.Fprintf(w, "  DNS, by hand: %s\n", m)
+	}
+	if p.BackupUnavailable != "" {
+		fmt.Fprintf(w, "  no backup: %s\n", p.BackupUnavailable)
+	}
+	for _, b := range p.Blocked {
+		fmt.Fprintf(w, "  ⚠ %s (--force removes it anyway)\n", b)
+	}
+	for _, r := range p.Refused {
+		fmt.Fprintf(w, "  ✗ %s\n", r)
+	}
+}
+
+func printRemovalReport(w io.Writer, name string, rep api.RemovalReport) {
+	fmt.Fprintf(w, "%s: removed\n", name)
+	for _, r := range rep.Removed {
+		fmt.Fprintf(w, "  - %s\n", r)
+	}
+	if rep.Backup != "" {
+		fmt.Fprintf(w, "  backup: %s (after a rollback: nepfleet restore %s --archive %s)\n", rep.Backup, name, rep.Backup)
+	}
+	for _, k := range rep.Kept {
+		fmt.Fprintf(w, "  kept: %s\n", k)
+	}
+	for _, x := range rep.Warnings {
+		fmt.Fprintf(w, "  ⚠ %s\n", x)
+	}
+}
+
+// cmdRemove is nepfleet remove <stack>.
+func cmdRemove(args []string, stdout, stderr io.Writer) error {
+	var c common
+	fs := flag.NewFlagSet("remove", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	c.register(fs)
+	noBackup := fs.Bool("no-backup", false, "do not back up the volumes first")
+	deleteData := fs.Bool("delete-data", false, "delete the volumes too (needs the stack's name typed, or --confirm)")
+	force := fs.Bool("force", false, "remove a system stack other stacks need (Caddy with sites, Uptime Kuma with monitors)")
+	yes := fs.Bool("yes", false, "do not ask (deleting the data still needs --confirm)")
+	confirm := fs.String("confirm", "", "the stack's name, to confirm without asking")
+	planOnly := fs.Bool("plan", false, "only show what the removal would do")
+	pos, err := parseInterspersed(fs, args)
+	if err != nil {
+		return err
+	}
+	if len(pos) != 1 {
+		return errors.New("usage: nepfleet remove <stack> [--no-backup] [--delete-data] [--force] [--yes | --confirm <stack>] [--plan]")
+	}
+	name := pos[0]
+	e, err := c.open()
+	if err != nil {
+		return err
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	r, err := e.planRemoval(ctx, name)
+	if errors.Is(err, api.ErrNotFound) {
+		return fmt.Errorf("no stack %q", name)
+	} else if err != nil {
+		return err
+	}
+	printRemovalPlan(stdout, r.plan)
+	o := removeOptions{backup: !*noBackup, deleteData: *deleteData, force: *force, who: cliCommitter(e.fleet.Dir)}
+	if err := checkRemoval(r.plan, o); err != nil {
+		return err
+	}
+	if *planOnly {
+		return nil
+	}
+	if *deleteData {
+		fmt.Fprintf(stdout, "  ⚠ the data is deleted too: %d volume(s)\n", len(r.plan.Volumes))
+	}
+	switch {
+	case *confirm == name:
+	case *confirm != "":
+		return fmt.Errorf("--confirm %s is not the stack's name", *confirm)
+	case *yes && !*deleteData:
+	case *deleteData && !ask(stdout, fmt.Sprintf("Type %s to remove it and delete its data: ", name), name):
+		return errors.New("not confirmed (deleting the data needs --confirm " + name + ")")
+	case !*deleteData && !ask(stdout, fmt.Sprintf("Type %s to remove it: ", name), name):
+		return errors.New("not confirmed (use --yes)")
+	}
+	// What was shown is what runs: a change in between asks again.
+	o.check = func(p api.RemovalPlan) error {
+		if p.ID != r.plan.ID {
+			return errors.New("the stack changed since the plan was shown; run nepfleet remove again")
+		}
+		return nil
+	}
+	_, err = runRemoval(ctx, c, name, o, stdout)
+	return err
+}
+
+// startRemoval checks a removal request over the API at once and returns
+// the removal to run as a job, holding the API lock as apply does. ctx ends
+// only when serve is told to abort.
+func startRemoval(ctx context.Context, c common, stack string, req api.RemoveRequest, by string) (api.RemoveFunc, error) {
+	if !apiMu.TryLock() {
+		return nil, api.ErrBusy
+	}
+	handedOver := false
+	defer func() {
+		if !handedOver {
+			apiMu.Unlock()
+		}
+	}()
+	o := removeOptions{backup: !req.SkipBackup, deleteData: req.DeleteData, force: req.Force, who: committer{author: apiAuthor(by)},
+		check: func(p api.RemovalPlan) error {
+			if p.ID != req.Plan {
+				return api.ErrPlanChanged
+			}
+			return nil
+		}}
+	e, err := c.open()
+	if err != nil {
+		return nil, err
+	}
+	r, err := e.planRemoval(ctx, stack)
+	if err != nil {
+		return nil, err
+	}
+	if err := o.check(r.plan); err != nil {
+		return nil, err
+	}
+	if err := checkRemoval(r.plan, o); err != nil {
+		return nil, err
+	}
+	handedOver = true
+	return func(log io.Writer) (api.RemovalReport, error) {
+		defer apiMu.Unlock()
+		fmt.Fprintf(log, "remove %s, requested by %s over the API\n", stack, by)
+		return runRemoval(ctx, c, stack, o, log)
+	}, nil
+}
+
+// removalPlanAPI is GET /api/v1/stacks/{name}/removal.
+func removalPlanAPI(ctx context.Context, c common, stack string) (api.RemovalPlan, error) {
+	if !apiMu.TryLock() {
+		return api.RemovalPlan{}, api.ErrBusy
+	}
+	defer apiMu.Unlock()
+	e, err := c.open()
+	if err != nil {
+		return api.RemovalPlan{}, err
+	}
+	r, err := e.planRemoval(ctx, stack)
+	if err != nil {
+		return api.RemovalPlan{}, err
+	}
+	return r.plan, nil
+}

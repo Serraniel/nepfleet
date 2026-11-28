@@ -276,7 +276,7 @@ func decrypt(path, identity string, stderr io.Writer) (io.ReadCloser, error) {
 	if !strings.HasSuffix(path, ".age") {
 		return os.Open(path) //nolint:gosec // the archive the operator named
 	}
-	cmd := exec.Command("age", "--decrypt", "--identity", identity, "--", path)
+	cmd := exec.Command("age", "--decrypt", "--identity", identity, "--", path) //nolint:gosec // no shell; the path comes after "--"
 	out, err := cmd.StdoutPipe()
 	if err != nil {
 		return nil, err
