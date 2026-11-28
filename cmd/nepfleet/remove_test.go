@@ -373,6 +373,94 @@ func TestApplySkipsAStackRemovedMeanwhile(t *testing.T) {
 	}
 }
 
+// --cleanup acts only on names that were NepFleet stacks: a Compose project
+// of the same name that NepFleet never ran is left alone.
+func TestCleanupRefusesForeignProjects(t *testing.T) {
+	rt := newRemoveTest(t)
+	old := removalContainers
+	t.Cleanup(func() { removalContainers = old })
+	removalContainers = func(_ context.Context, project, _ string) ([]string, error) {
+		return []string{project + "-app-1"}, nil // a hand-made compose project
+	}
+	_, err := runRemoval(context.Background(), rt.c, "handmade", removeOptions{cleanup: true, deleteData: true}, io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "handmade was never a NepFleet stack here") {
+		t.Fatalf("foreign project: %v", err)
+	}
+	if len(rt.docker) != 0 {
+		t.Errorf("a foreign project was touched: %v", rt.docker)
+	}
+	// A working directory NepFleet wrote is enough, also without history.
+	if err := os.MkdirAll(filepath.Join(deploy.StackDir(rt.c.stateDir, "handmade"), ".nepfleet"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	e, _ := rt.c.open()
+	if _, err := e.planLeftovers(context.Background(), "handmade"); err != nil {
+		t.Errorf("with its working directory: %v", err)
+	}
+}
+
+// A removed swarm stack's leftovers are found as swarm: from its stack.yaml
+// in history, or by its services' labels.
+func TestCleanupFindsSwarmLeftovers(t *testing.T) {
+	rt := newRemoveTest(t)
+	d := filepath.Join(rt.dir, "stacks/sw")
+	if err := os.MkdirAll(d, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(d, "stack.yaml"), []byte("apiVersion: nepfleet/v1alpha1\nkind: Stack\nmetadata: {name: sw}\nspec: {target: local, mode: swarm}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(d, "compose.yaml"), []byte("services:\n  app:\n    image: nginx:1.29-alpine\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tgit(t, rt.dir, "add", "-A")
+	tgit(t, rt.dir, "commit", "-qm", "sw", "--no-verify")
+	tgit(t, rt.dir, "rm", "-rq", "stacks/sw")
+	tgit(t, rt.dir, "commit", "-qm", "remove sw", "--no-verify")
+	e, _ := rt.c.open()
+	r, err := e.planLeftovers(context.Background(), "sw")
+	if err != nil || r.plan.Mode != "swarm" {
+		t.Fatalf("from history: %+v %v", r, err)
+	}
+	// No history, only its working directory: the services' labels say.
+	if err := os.MkdirAll(filepath.Join(deploy.StackDir(rt.c.stateDir, "sw2"), ".nepfleet"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	old := removalContainers
+	t.Cleanup(func() { removalContainers = old })
+	removalContainers = func(_ context.Context, project, mode string) ([]string, error) {
+		if mode == "swarm" {
+			return []string{project + "_app"}, nil
+		}
+		return []string{}, nil
+	}
+	if r, err := e.planLeftovers(context.Background(), "sw2"); err != nil || r.plan.Mode != "swarm" || !slices.Contains(r.plan.Steps, "remove its services and networks (docker stack rm)") {
+		t.Errorf("from labels: %+v %v", r, err)
+	}
+}
+
+// A working directory that is a symbolic link: nothing where it points is
+// deleted, and nothing is reported deleted.
+func TestWorkDirSymlinkIsLeftAlone(t *testing.T) {
+	target := t.TempDir()
+	if err := os.WriteFile(filepath.Join(target, "compose.yaml"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(t.TempDir(), "web")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	if err := cleanWorkDir(link, []string{"compose.yaml"}); err == nil || !strings.Contains(err.Error(), "symbolic link") {
+		t.Errorf("clean: %v", err)
+	}
+	if err := deleteWorkDir(context.Background(), link, io.Discard); err == nil {
+		t.Error("delete through a symlink")
+	}
+	if _, err := os.Stat(filepath.Join(target, "compose.yaml")); err != nil {
+		t.Errorf("the link's target was touched: %v", err)
+	}
+}
+
 func TestWorkFiles(t *testing.T) {
 	dir := t.TempDir()
 	for f, content := range map[string]string{

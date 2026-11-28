@@ -206,8 +206,17 @@ func (e *env) planLeftovers(ctx context.Context, name string) (*removal, error) 
 	if slices.ContainsFunc(all, func(s *fleet.Stack) bool { return s.Metadata.Name == name }) {
 		return nil, fmt.Errorf("%s is still in the fleet: nepfleet remove %s", name, name)
 	}
-	r := &removal{name: name}
+	// Only a name that was a NepFleet stack here: a removal in the fleet's
+	// history, or a working directory NepFleet wrote. A Compose project of
+	// the same name that NepFleet never ran is someone else's.
 	p := emptyPlan(e, name)
+	rel, last, removed := removedStack(e.fleet.Dir, name)
+	_, metaErr := os.Lstat(filepath.Join(p.WorkDir, ".nepfleet"))
+	if !removed && metaErr != nil {
+		return nil, fmt.Errorf("%s was never a NepFleet stack here: nothing to clean up", name)
+	}
+	r := &removal{name: name}
+	p.Mode = e.leftoverMode(ctx, name, rel, last, removed)
 	if err := e.planHost(ctx, r, &p, all, "local"); err != nil {
 		return nil, err
 	}
@@ -215,6 +224,29 @@ func (e *env) planLeftovers(ctx context.Context, name string) (*removal, error) 
 	r.plan = p
 	r.plan.ID = removalID(p)
 	return r, nil
+}
+
+// leftoverMode is how a removed stack ran: its stack.yaml before the
+// removal, else whether swarm services carry its name.
+func (e *env) leftoverMode(ctx context.Context, name, rel, last string, removed bool) string {
+	if removed {
+		if raw, err := gitOut(e.fleet.Dir, "show", last+":"+rel+"/stack.yaml"); err == nil {
+			var s struct {
+				Spec struct {
+					Mode string `yaml:"mode"`
+				} `yaml:"spec"`
+			}
+			if yaml.Unmarshal([]byte(raw), &s) == nil && s.Spec.Mode != "" {
+				return s.Spec.Mode
+			}
+			return "compose"
+		}
+	}
+	// Not in a swarm, docker service ls fails: compose.
+	if services, err := removalContainers(ctx, name, "swarm"); err == nil && len(services) > 0 {
+		return "swarm"
+	}
+	return "compose"
 }
 
 // planHost fills in what the stack has on this host: containers, volumes,
@@ -844,6 +876,11 @@ func dirExists(dir string) bool {
 // NepFleet's own metadata, then the folders that are empty after that.
 // Anything else stays: it is the stack's data.
 func cleanWorkDir(dir string, managed []string) error {
+	if err := notSymlink(dir); errors.Is(err, os.ErrNotExist) {
+		return nil // gone with the data already
+	} else if err != nil {
+		return err
+	}
 	var errs []error
 	for _, f := range managed {
 		if err := os.Remove(filepath.Join(dir, f)); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -872,14 +909,36 @@ func cleanWorkDir(dir string, managed []string) error {
 // container wrote may belong to another user: what this process can't
 // delete, a helper container deletes.
 func deleteWorkDir(ctx context.Context, dir string, log io.Writer) error {
+	dir, err := filepath.Abs(dir)
+	if err != nil {
+		return err
+	}
+	if err := notSymlink(dir); err != nil {
+		return err
+	}
 	if err := os.RemoveAll(dir); err == nil {
 		return nil
 	}
-	if err := removalDocker(ctx, filepath.Dir(dir), log, "run", "--rm", "--network", "none", "-v", dir+":/w", snapshot.HelperImage,
+	// --mount, not -v: it never creates a missing source, and a path with a
+	// colon can't be misread.
+	if err := removalDocker(ctx, filepath.Dir(dir), log, "run", "--rm", "--network", "none", "--mount", "type=bind,src="+dir+",dst=/w", snapshot.HelperImage,
 		"find", "/w", "-mindepth", "1", "-delete"); err != nil {
 		return err
 	}
 	return os.RemoveAll(dir)
+}
+
+// notSymlink refuses a working directory that is a symbolic link: what it
+// points to isn't NepFleet's to delete.
+func notSymlink(dir string) error {
+	st, err := os.Lstat(dir)
+	if err != nil {
+		return err
+	}
+	if st.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("%s is a symbolic link, so nothing in it is deleted; check where it points", dir)
+	}
+	return nil
 }
 
 // checkRemoval refuses what the plan refuses, and what can't be done as asked.
