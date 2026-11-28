@@ -49,13 +49,14 @@ func TestAlertEndpoint(t *testing.T) {
 		h.ServeHTTP(rec, req)
 		return rec.Code
 	}
-	ok := `{"source":"dozzle","rule":"panic","container":"web-app-1","host":"nas","detail":"panic: boom"}`
 	for scope, want := range map[string]int{auth.ScopeNotify: 202, auth.ScopeAdmin: 202, auth.ScopeRead: 403, auth.ScopeApply: 403, "": 401} {
+		// One container each: the same alert again would be held back.
+		ok := `{"source":"dozzle","rule":"panic","container":"web-app-` + scope + `","host":"nas","detail":"panic: boom"}`
 		if code := do(http.MethodPost, tok[scope], "/api/v1/alerts", ok); code != want {
 			t.Errorf("%q token: %d, want %d", scope, code, want)
 		}
 	}
-	if len(got) != 2 || got[0].Rule != "panic" || got[0].Container != "web-app-1" {
+	if len(got) != 2 || got[0].Rule != "panic" || !strings.HasPrefix(got[0].Container, "web-app-") {
 		t.Errorf("alerts: %+v", got)
 	}
 	if code := do(http.MethodGet, tok[auth.ScopeNotify], "/api/v1/stacks", ""); code != http.StatusForbidden {
@@ -74,6 +75,48 @@ func TestAlertEndpoint(t *testing.T) {
 	a := got[0]
 	if len([]rune(a.Rule)) != alertShort || len([]rune(a.Detail)) != alertDetail || strings.Contains(a.Detail, "\x1b") || a.Container != "a b" {
 		t.Errorf("not cleaned: rule %d, detail %d, %q", len([]rune(a.Rule)), len([]rune(a.Detail)), a.Container)
+	}
+}
+
+func TestAlertRepeatsHeldBack(t *testing.T) {
+	now := time.Date(2026, 11, 28, 13, 56, 0, 0, time.UTC)
+	p := &alertRepeats{now: func() time.Time { return now }}
+	a := Alert{Source: "dozzle", Rule: "Fatal log lines", Container: "nepfleet-nepfleet-1"}
+	if ok, n := p.pass(a); !ok || n != 0 {
+		t.Fatalf("first: %v %d", ok, n)
+	}
+	for range 200 { // a loop: four a second
+		now = now.Add(250 * time.Millisecond)
+		if ok, _ := p.pass(a); ok && now.Sub(time.Date(2026, 11, 28, 13, 56, 0, 0, time.UTC)) < alertRepeatWindow {
+			t.Fatal("a repeat within the window went out")
+		}
+	}
+	other := a
+	other.Container = "web-app-1"
+	if ok, _ := p.pass(other); !ok {
+		t.Error("another container's alert was held back")
+	}
+	now = now.Add(alertRepeatWindow)
+	if ok, n := p.pass(a); !ok || n == 0 {
+		t.Errorf("after the window: %v, %d held back", ok, n)
+	}
+}
+
+func TestAlertLogNamesNoRule(t *testing.T) {
+	var buf bytes.Buffer
+	log.SetOutput(&buf)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	store := &auth.Store{Dir: t.TempDir()}
+	secret, _, err := store.Create("dozzle", auth.ScopeNotify, nil, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := Handler(Options{Tokens: store, Alert: func(context.Context, Alert) error { return nil }})
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/alerts", strings.NewReader(`{"source":"dozzle","rule":"Fatal log lines","detail":"fatal: x"}`))
+	req.Header.Set("Authorization", "Bearer "+secret)
+	h.ServeHTTP(httptest.NewRecorder(), req)
+	if s := strings.ToLower(buf.String()); !strings.Contains(s, "api: alert from dozzle") || strings.Contains(s, "fatal") {
+		t.Errorf("log line: %q", buf.String())
 	}
 }
 
