@@ -654,6 +654,9 @@ func lockStack(stateDir, name string) (func(), error) {
 	return release, err
 }
 
+// beforeStackLock is called before apply takes a stack's lock, for tests.
+var beforeStackLock = func(string) {}
+
 func runApply(ctx context.Context, c common, names []string, o applyOptions, stdout, stderr io.Writer) error {
 	yes, wait, noLock, noSnapshot, updateLock, confirm := &o.yes, &o.wait, &o.noLock, &o.noSnapshot, &o.updateLock, o.confirm
 	e, err := c.open()
@@ -686,12 +689,19 @@ func runApply(ctx context.Context, c common, names []string, o applyOptions, std
 		name := s.Metadata.Name
 		unlock()
 		unlock = func() {}
+		beforeStackLock(name)
 		release, err := lockStack(e.stateDir, name)
 		if err != nil {
 			errs = append(errs, err)
 			continue
 		}
 		unlock = release
+		// The stacks were read before this lock: a removal that held it
+		// meanwhile must not be undone by applying what it removed.
+		if _, err := os.Stat(filepath.Join(s.Dir, "stack.yaml")); err != nil {
+			fmt.Fprintf(stdout, "%s: removed meanwhile; skipped\n", name)
+			continue
+		}
 		// With --update-lock, resolved before confirming and before the check,
 		// so both see the plan with the image changes, as the API showed it.
 		p, updated, err := e.preparePlan(ctx, s, stderr)

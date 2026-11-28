@@ -17,6 +17,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 )
@@ -26,8 +27,10 @@ type Provider interface {
 	// Values lists the values of name's records of type typ (A or AAAA)
 	// in zone; no records is an empty list.
 	Values(ctx context.Context, zone, name, typ string) ([]string, error)
-	// Delete deletes name's records of type typ in zone.
-	Delete(ctx context.Context, zone, name, typ string) error
+	// Delete deletes name's records of type typ in zone that have the
+	// values checked before: only those. A record set whose values
+	// changed meanwhile stays (ErrChanged).
+	Delete(ctx context.Context, zone, name, typ string, values []string) error
 }
 
 // Providers are the DNS providers the Caddy template offers that New knows.
@@ -84,7 +87,7 @@ func Prune(ctx context.Context, p Provider, zone string, names []string, ours []
 				res.Kept = append(res.Kept, line+": points elsewhere, not only at this host")
 				continue
 			}
-			if err := p.Delete(ctx, zone, name, typ); err != nil {
+			if err := p.Delete(ctx, zone, name, typ, values); err != nil {
 				errs = append(errs, fmt.Errorf("deleting %s %s: %w", typ, name, err))
 				res.Kept = append(res.Kept, line+": deleting it failed")
 				continue
@@ -289,8 +292,9 @@ func (c *Cloudflare) Values(ctx context.Context, zone, name, typ string) ([]stri
 	return out, nil
 }
 
-// Delete implements Provider.
-func (c *Cloudflare) Delete(ctx context.Context, zone, name, typ string) error {
+// Delete implements Provider. Cloudflare keeps each value as a record of
+// its own: only those with a checked value go.
+func (c *Cloudflare) Delete(ctx context.Context, zone, name, typ string, values []string) error {
 	id, rs, err := c.records(ctx, zone, name, typ)
 	if err != nil {
 		return err
@@ -300,6 +304,9 @@ func (c *Cloudflare) Delete(ctx context.Context, zone, name, typ string) error {
 		base = "https://api.cloudflare.com/client/v4"
 	}
 	for _, r := range rs {
+		if !slices.Contains(values, r.Content) {
+			continue
+		}
 		err := request(ctx, c.HTTP, http.MethodDelete, base+"/zones/"+url.PathEscape(id)+"/dns_records/"+url.PathEscape(r.ID), "Bearer "+c.Token, nil)
 		if err != nil && !errors.Is(err, errNotFound) {
 			return err
@@ -353,10 +360,14 @@ func (h *Hetzner) Values(ctx context.Context, zone, name, typ string) ([]string,
 	return out, nil
 }
 
-// Delete implements Provider.
-func (h *Hetzner) Delete(ctx context.Context, zone, name, typ string) error {
+// Delete implements Provider. The set goes whole, so only while it holds
+// just the checked values.
+func (h *Hetzner) Delete(ctx context.Context, zone, name, typ string, values []string) error {
 	u, err := h.path(zone, name, typ)
 	if err != nil {
+		return err
+	}
+	if err := sameSet(ctx, h, zone, name, typ, values); err != nil {
 		return err
 	}
 	if err := request(ctx, h.HTTP, http.MethodDelete, u, "Bearer "+h.Token, nil); err != nil && !errors.Is(err, errNotFound) {
@@ -401,14 +412,36 @@ func (d *DeSEC) Values(ctx context.Context, zone, name, typ string) ([]string, e
 	return append([]string{}, body.Records...), nil
 }
 
-// Delete implements Provider.
-func (d *DeSEC) Delete(ctx context.Context, zone, name, typ string) error {
+// Delete implements Provider. The set goes whole, so only while it holds
+// just the checked values.
+func (d *DeSEC) Delete(ctx context.Context, zone, name, typ string, values []string) error {
 	u, err := d.path(zone, name, typ)
 	if err != nil {
 		return err
 	}
+	if err := sameSet(ctx, d, zone, name, typ, values); err != nil {
+		return err
+	}
 	if err := request(ctx, d.HTTP, http.MethodDelete, u, "Token "+d.Token, nil); err != nil && !errors.Is(err, errNotFound) {
 		return err
+	}
+	return nil
+}
+
+// ErrChanged is a record set whose values changed since they were checked.
+var ErrChanged = errors.New("the record set changed since it was checked, so it stays")
+
+// sameSet reads the set again and refuses one that isn't values any more.
+func sameSet(ctx context.Context, p Provider, zone, name, typ string, values []string) error {
+	now, err := p.Values(ctx, zone, name, typ)
+	if err != nil {
+		return err
+	}
+	a, b := slices.Clone(now), slices.Clone(values)
+	slices.Sort(a)
+	slices.Sort(b)
+	if !slices.Equal(a, b) {
+		return ErrChanged
 	}
 	return nil
 }

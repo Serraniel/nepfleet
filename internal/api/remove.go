@@ -29,6 +29,13 @@ type RemovalPlan struct {
 	// Volumes are the stack's volumes on this host. They are kept unless the
 	// data is deleted too.
 	Volumes []RemovalVolume `json:"volumes"`
+	// WorkDir is the stack's working directory on the server's host. Its
+	// rendered files (compose.yaml, .env, …) are deleted; WorkData is the
+	// rest, by top-level entry ("config/"): what bind mounts hold and
+	// containers wrote. That is data: kept unless the data is deleted too,
+	// and not in the backup.
+	WorkDir  string   `json:"workDir"`
+	WorkData []string `json:"workData"`
 	// Backup: a backup is taken by default, because a volume is marked
 	// backup: true. BackupUnavailable says why none can be taken.
 	Backup            bool   `json:"backup"`
@@ -54,6 +61,10 @@ type RemovalPlan struct {
 	// stack. Refused are reasons nothing overrides.
 	Blocked []string `json:"blocked"`
 	Refused []string `json:"refused"`
+	// Warnings don't stop the removal but are worth reading first: a fleet
+	// that syncs from origin, files git ignores, a token store that can't be
+	// read.
+	Warnings []string `json:"warnings"`
 	// Steps are what the removal does, in order, with the defaults.
 	Steps []string `json:"steps"`
 }
@@ -125,11 +136,16 @@ func registerRemove(mux *http.ServeMux, o Options, l *limiter, js *jobs) {
 			http.Error(w, `send {"plan": "<id of the reviewed removal plan>", "skipBackup": false, "deleteData": false, "confirm": "<stack name, to delete the data>"}`, http.StatusBadRequest)
 			return
 		}
+		t, _ := TokenFrom(r.Context())
+		// Deleting data can't be undone: for a token, only an admin one.
+		if req.DeleteData && t.ID != "session" && t.Scope != auth.ScopeAdmin {
+			http.Error(w, "deleting a stack's data needs an admin token, or signing in", http.StatusForbidden)
+			return
+		}
 		if req.DeleteData && req.Confirm != name {
 			http.Error(w, "type the stack's name to delete its data too", http.StatusConflict)
 			return
 		}
-		t, _ := TokenFrom(r.Context())
 		run, err := o.StartRemove(r.Context(), name, req, t.Name)
 		var refused RefusedError
 		var invalid InvalidError

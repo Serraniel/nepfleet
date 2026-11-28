@@ -1219,8 +1219,8 @@ paths:
         containers and networks, its directory in one commit, its data only with
         deleteData and confirm set to the stack's name, the DNS records Caddy kept
         for it that point at this host alone, and its tokens and sign-on client.
-        The job's result is a RemovalReport. Needs the edit scope, and a recent
-        verification for a person.
+        The job's result is a RemovalReport. Needs the edit scope (deleteData: an
+        admin token), and a recent verification for a person.
       parameters:
         - { $ref: "#/components/parameters/StackName" }
       requestBody:
@@ -1236,7 +1236,7 @@ paths:
               schema: { $ref: "#/components/schemas/Job" }
         "400": { description: Not the expected body }
         "401": { $ref: "#/components/responses/Unauthorized" }
-        "403": { description: "The scope isn't edit, or `{\"verify\": true}`" }
+        "403": { description: "The scope isn't edit (admin to delete the data), or `{\"verify\": true}`" }
         "404": { $ref: "#/components/responses/NotFound" }
         "409": { description: "The plan changed, the removal is refused (the reason is the body), confirm isn't the stack's name, or another operation runs" }
   /api/v1/import/compose:
@@ -1884,7 +1884,7 @@ components:
             - { $ref: "#/components/schemas/RemovalReport" }
     RemovalPlan:
       type: object
-      required: [id, stack, mode, directory, containers, volumes, backup, backupFolder, dns, dnsManual, monitors, tokens, blocked, refused, steps]
+      required: [id, stack, mode, directory, containers, volumes, workDir, workData, backup, backupFolder, dns, dnsManual, monitors, tokens, blocked, refused, warnings, steps]
       properties:
         id: { type: string, description: Send it back to remove the stack }
         stack: { type: string }
@@ -1892,6 +1892,11 @@ components:
         directory: { type: string, description: "The stack's folder in the fleet repository, removed in one commit" }
         containers: { type: array, items: { type: string } }
         volumes: { type: array, items: { $ref: "#/components/schemas/RemovalVolume" } }
+        workDir: { type: string, description: "The stack's working directory on the server's host; its rendered files are deleted" }
+        workData:
+          type: array
+          items: { type: string }
+          description: "What else the working directory holds, by top-level entry (config/): bind mounts' data. Kept unless the data is deleted too; not in the backup"
         backup: { type: boolean, description: "A backup is taken by default: a volume is marked backup: true" }
         backupUnavailable: { type: string, description: Why no backup can be taken }
         backupFolder: { type: string, description: "Where the archive goes, on the server's host" }
@@ -1903,6 +1908,7 @@ components:
         signOnClient: { type: string, description: "Its client in the fleet's identity provider, deleted if NepFleet made it" }
         blocked: { type: array, items: { type: string }, description: "Other stacks need this system stack: force removes it anyway" }
         refused: { type: array, items: { type: string }, description: Reasons nothing overrides }
+        warnings: { type: array, items: { type: string }, description: "Worth reading first: a fleet that syncs from origin, files git ignores, a token store that can't be read" }
         steps: { type: array, items: { type: string }, description: "What the removal does, in order, with the defaults" }
     RemovalVolume:
       type: object

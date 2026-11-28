@@ -22,6 +22,7 @@ func TestRemoveEndpoints(t *testing.T) {
 		t.Fatal(err)
 	}
 	applier, _, _ := store.Create("ap", auth.ScopeApply, nil, time.Hour)
+	admin, _, _ := store.Create("ad", auth.ScopeAdmin, nil, time.Hour)
 	other, _, _ := store.Create("o", auth.ScopeEdit, []string{"db"}, time.Hour)
 	var got RemoveRequest
 	h := Handler(Options{Tokens: store,
@@ -65,8 +66,9 @@ func TestRemoveEndpoints(t *testing.T) {
 		{"another stack's token", other, "web", `{"plan":"p1"}`, http.StatusNotFound},
 		{"no plan", editor, "web", `{}`, http.StatusBadRequest},
 		{"unknown field", editor, "web", `{"plan":"p1","volumes":true}`, http.StatusBadRequest},
-		{"data without the name", editor, "web", `{"plan":"p1","deleteData":true}`, http.StatusConflict},
-		{"data with another name", editor, "web", `{"plan":"p1","deleteData":true,"confirm":"db"}`, http.StatusConflict},
+		{"data with an edit token", editor, "web", `{"plan":"p1","deleteData":true,"confirm":"web"}`, http.StatusForbidden},
+		{"data without the name", admin, "web", `{"plan":"p1","deleteData":true}`, http.StatusConflict},
+		{"data with another name", admin, "web", `{"plan":"p1","deleteData":true,"confirm":"db"}`, http.StatusConflict},
 		{"stale plan", editor, "web", `{"plan":"stale"}`, http.StatusConflict},
 		{"blocked", editor, "web", `{"plan":"blocked"}`, http.StatusConflict},
 	} {
@@ -74,7 +76,7 @@ func TestRemoveEndpoints(t *testing.T) {
 			t.Errorf("%s: %d, want %d (%s)", c.name, rec.Code, c.want, rec.Body.String())
 		}
 	}
-	rec := do(http.MethodDelete, editor, "/api/v1/stacks/web", `{"plan":"p1","deleteData":true,"confirm":"web","skipBackup":true}`)
+	rec := do(http.MethodDelete, admin, "/api/v1/stacks/web", `{"plan":"p1","deleteData":true,"confirm":"web","skipBackup":true}`)
 	if rec.Code != http.StatusAccepted || !got.DeleteData || !got.SkipBackup {
 		t.Fatalf("valid: %d %s %+v", rec.Code, rec.Body.String(), got)
 	}

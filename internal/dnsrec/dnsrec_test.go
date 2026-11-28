@@ -5,6 +5,7 @@ package dnsrec
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -27,7 +28,7 @@ func (f *fake) Values(_ context.Context, _, name, typ string) ([]string, error) 
 	return append([]string{}, f.sets[name+" "+typ]...), nil
 }
 
-func (f *fake) Delete(_ context.Context, _, name, typ string) error {
+func (f *fake) Delete(_ context.Context, _, name, typ string, _ []string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	delete(f.sets, name+" "+typ)
@@ -126,22 +127,25 @@ func TestCloudflare(t *testing.T) {
 		"GET /zones/z1/dns_records?name=app.example.test&per_page=100&type=A": map[string]any{"success": true, "result": []any{
 			map[string]any{"id": "r1", "name": "app.example.test", "type": "A", "content": "203.0.113.7"},
 			map[string]any{"id": "r9", "name": "x.app.example.test", "type": "A", "content": "203.0.113.7"},
+			map[string]any{"id": "r5", "name": "app.example.test", "type": "A", "content": "198.51.100.5"}, // added meanwhile
 		}},
 		"GET /zones/z1/dns_records?name=app.example.test&per_page=100&type=AAAA": map[string]any{"success": true, "result": []any{}},
 		"DELETE /zones/z1/dns_records/r1":                                        map[string]any{"success": true},
 	})
 	p := &Cloudflare{Token: "tok", Base: srv.URL}
 	v, err := p.Values(context.Background(), "example.test", "app.example.test", "A")
-	if err != nil || !slices.Equal(v, []string{"203.0.113.7"}) {
+	if err != nil || !slices.Equal(v, []string{"203.0.113.7", "198.51.100.5"}) {
 		t.Fatalf("values %v %v", v, err)
 	}
 	if v, err := p.Values(context.Background(), "example.test", "app.example.test", "AAAA"); err != nil || len(v) != 0 {
 		t.Fatalf("no AAAA: %v %v", v, err)
 	}
-	if err := p.Delete(context.Background(), "example.test", "app.example.test", "A"); err != nil {
+	// Only the checked value goes.
+	if err := p.Delete(context.Background(), "example.test", "app.example.test", "A", []string{"203.0.113.7"}); err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Contains(s.seen, "DELETE /zones/z1/dns_records/r1") || slices.Contains(s.seen, "DELETE /zones/z1/dns_records/r9") {
+	if !slices.Contains(s.seen, "DELETE /zones/z1/dns_records/r1") || slices.Contains(s.seen, "DELETE /zones/z1/dns_records/r9") ||
+		slices.Contains(s.seen, "DELETE /zones/z1/dns_records/r5") {
 		t.Errorf("requests: %v", s.seen)
 	}
 	if s.auth[0] != "Bearer tok" {
@@ -166,13 +170,20 @@ func TestHetzner(t *testing.T) {
 	if v, err := p.Values(context.Background(), "example.test", "app.vps.example.test", "AAAA"); err != nil || len(v) != 0 {
 		t.Fatalf("404 is none: %v %v", v, err)
 	}
-	if err := p.Delete(context.Background(), "example.test", "app.vps.example.test", "A"); err != nil {
+	// The set changed since it was checked: it stays.
+	if err := p.Delete(context.Background(), "example.test", "app.vps.example.test", "A", []string{"198.51.100.5"}); !errors.Is(err, ErrChanged) {
+		t.Fatalf("changed set: %v", err)
+	}
+	if slices.Contains(s.seen, "DELETE /zones/example.test/rrsets/app.vps/A") {
+		t.Fatal("a changed set was deleted")
+	}
+	if err := p.Delete(context.Background(), "example.test", "app.vps.example.test", "A", []string{"203.0.113.7"}); err != nil {
 		t.Fatal(err)
 	}
 	if s.auth[0] != "Bearer tok" || !slices.Contains(s.seen, "DELETE /zones/example.test/rrsets/app.vps/A") {
 		t.Errorf("%v %v", s.auth, s.seen)
 	}
-	if err := p.Delete(context.Background(), "example.test", "example.test", "A"); err == nil {
+	if err := p.Delete(context.Background(), "example.test", "example.test", "A", nil); err == nil {
 		t.Error("the apex is never a record set to delete")
 	}
 }
@@ -188,7 +199,7 @@ func TestDeSEC(t *testing.T) {
 	if err != nil || !slices.Equal(v, []string{"2001:db8::7"}) {
 		t.Fatalf("values %v %v", v, err)
 	}
-	if err := p.Delete(context.Background(), "example.test", "app.example.test", "AAAA"); err != nil {
+	if err := p.Delete(context.Background(), "example.test", "app.example.test", "AAAA", []string{"2001:db8::7"}); err != nil {
 		t.Fatal(err)
 	}
 	if s.auth[0] != "Token tok" {

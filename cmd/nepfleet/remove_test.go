@@ -35,7 +35,7 @@ func (f *fakeDNS) Values(_ context.Context, _, name, typ string) ([]string, erro
 	return append([]string{}, f.sets[name+" "+typ]...), nil
 }
 
-func (f *fakeDNS) Delete(_ context.Context, _, name, typ string) error {
+func (f *fakeDNS) Delete(_ context.Context, _, name, typ string, _ []string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	delete(f.sets, name+" "+typ)
@@ -91,10 +91,15 @@ spec:
 	setFleet(t, dir, "  templateSources:\n", "  templateSources:\n    - name: local\n      path: "+src+"\n")
 	tgit(t, dir, "add", "-A")
 	tgit(t, dir, "commit", "-qm", "caddy", "--no-verify")
-	// web as it runs here.
+	// web as it runs here: rendered files, and a bind mount (./config) that
+	// holds its data.
 	work := deploy.StackDir(c.stateDir, "web")
-	write(filepath.Join(work, "compose.yaml"), "services:\n  web:\n    image: nginx:1.29-alpine\n    labels:\n      caddy: ${DOMAIN}\n      caddy.reverse_proxy: \"{{upstreams 80}}\"\n      kuma.web.http.name: Web\n      kuma.web.http.url: https://${DOMAIN}\n")
+	write(filepath.Join(work, "compose.yaml"), "services:\n  web:\n    image: nginx:1.29-alpine\n    volumes: [./config:/etc/web, ./files/nginx.conf:/etc/nginx/nginx.conf:ro]\n"+
+		"    labels:\n      caddy: ${DOMAIN}\n      caddy.reverse_proxy: \"{{upstreams 80}}\"\n      kuma.web.http.name: Web\n      kuma.web.http.url: https://${DOMAIN}\n")
 	write(filepath.Join(work, ".env"), "DOMAIN=web.example.test\n")
+	write(filepath.Join(work, "files/nginx.conf"), "events {}\n")
+	write(filepath.Join(work, "config/settings.json"), "{\"precious\": true}\n")
+	write(filepath.Join(work, ".nepfleet/manifest.json"), `{"files": ["compose.yaml", ".env", "files/nginx.conf"]}`)
 
 	stub := func(p *func(context.Context, string, string) ([]string, error), v func(context.Context, string, string) ([]string, error)) {
 		old := *p
@@ -169,8 +174,12 @@ func TestRemoveKeepsDataByDefault(t *testing.T) {
 	}
 	p := r.plan
 	if !p.Backup || len(p.Volumes) != 2 || p.DNSProvider != "cloudflare" || !slices.Equal(p.DNS, []string{"web.example.test"}) ||
-		!slices.Equal(p.Monitors, []string{"Web"}) || !slices.Equal(p.Tokens, []string{"stack:web/NOTIFY_TOKEN"}) || len(p.Refused)+len(p.Blocked) != 0 {
+		!slices.Equal(p.Monitors, []string{"Web"}) || !slices.Equal(p.Tokens, []string{"stack:web/NOTIFY_TOKEN"}) || len(p.Refused)+len(p.Blocked) != 0 ||
+		!slices.Equal(p.WorkData, []string{"config/"}) {
 		t.Fatalf("plan: %+v", p)
+	}
+	if steps := strings.Join(p.Steps, "\n"); !strings.Contains(steps, "config/ (not in the backup)") {
+		t.Errorf("the plan must say the bind mount's data stays, outside the backup:\n%s", steps)
 	}
 
 	var log bytes.Buffer
@@ -178,7 +187,10 @@ func TestRemoveKeepsDataByDefault(t *testing.T) {
 	if err != nil {
 		t.Fatalf("%v\n%s", err, log.String())
 	}
-	if !rt.ran("compose --project-name web stop") || !rt.ran("compose --project-name web down --remove-orphans") {
+	work := deploy.StackDir(rt.c.stateDir, "web")
+	down := "compose --project-name web --project-directory " + work + " --file " + filepath.Join(work, "compose.yaml") +
+		" --env-file " + filepath.Join(work, ".env") + " down --remove-orphans"
+	if !rt.ran("compose --project-name web stop") || !rt.ran(down) {
 		t.Errorf("docker: %v", rt.docker)
 	}
 	for _, c := range rt.docker {
@@ -223,8 +235,17 @@ func TestRemoveKeepsDataByDefault(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(rt.dir, "stacks/web")); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("stack directory: %v", err)
 	}
-	if _, err := os.Stat(deploy.StackDir(rt.c.stateDir, "web")); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("working directory: %v", err)
+	// The rendered files go; the bind mount's data stays.
+	for _, f := range []string{"compose.yaml", ".env", "files", ".nepfleet"} {
+		if _, err := os.Stat(filepath.Join(work, f)); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("%s: %v", f, err)
+		}
+	}
+	if raw, err := os.ReadFile(filepath.Join(work, "config/settings.json")); err != nil || !strings.Contains(string(raw), "precious") {
+		t.Errorf("the bind mount's data must stay: %q %v", raw, err)
+	}
+	if !strings.Contains(kept, "config/ (not in the backup") {
+		t.Errorf("kept:\n%s", kept)
 	}
 	if rep.Commit != tgit(t, rt.dir, "rev-parse", "HEAD") {
 		t.Errorf("commit %q", rep.Commit)
@@ -263,8 +284,126 @@ func TestRemoveDeletesDataWhenAsked(t *testing.T) {
 	if !slices.Contains(rep.Removed, "volume web_data") {
 		t.Errorf("removed %v", rep.Removed)
 	}
-	if !strings.Contains(log.String(), "web: step 3/5: delete the volumes") {
+	if !strings.Contains(log.String(), "web: step 3/5: delete the data") {
 		t.Errorf("progress:\n%s", log.String())
+	}
+	if _, err := os.Stat(deploy.StackDir(rt.c.stateDir, "web")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("with the data, the working directory goes whole: %v", err)
+	}
+}
+
+// What a removal leaves (the data kept, a token revoked later) is finished
+// with --cleanup; it refuses a stack that is still in the fleet.
+func TestRemoveCleanup(t *testing.T) {
+	rt := newRemoveTest(t)
+	if _, err := runRemoval(context.Background(), rt.c, "web", removeOptions{cleanup: true}, io.Discard); err == nil || !strings.Contains(err.Error(), "still in the fleet") {
+		t.Fatalf("cleanup of a stack in the fleet: %v", err)
+	}
+	if _, err := runRemoval(context.Background(), rt.c, "web", removeOptions{}, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	// A token made after the removal (another process), and the data still there.
+	store := tokenStore(rt.c.stateDir)
+	if _, _, err := store.Create(stackTokenName("web", "NOTIFY_TOKEN"), auth.ScopeNotify, nil, time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	e, _ := rt.c.open()
+	r, err := e.planLeftovers(context.Background(), "web")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(r.plan.WorkData, []string{"config/"}) || !slices.Equal(r.plan.Tokens, []string{"stack:web/NOTIFY_TOKEN"}) || r.plan.Backup {
+		t.Fatalf("leftovers: %+v", r.plan)
+	}
+	rt.docker = nil
+	rep, err := runRemoval(context.Background(), rt.c, "web", removeOptions{cleanup: true, deleteData: true}, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tokens, _ := store.List(); len(tokens) != 0 {
+		t.Errorf("tokens left: %v", tokens)
+	}
+	if _, err := os.Stat(deploy.StackDir(rt.c.stateDir, "web")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("working directory: %v", err)
+	}
+	if !rt.ran("volume rm web_data") || rep.Commit != "" {
+		t.Errorf("docker %v, report %+v", rt.docker, rep)
+	}
+}
+
+// A name another stack on the host still serves keeps its DNS records.
+func TestRemoveKeepsSharedDNSNames(t *testing.T) {
+	rt := newRemoveTest(t)
+	other := deploy.StackDir(rt.c.stateDir, "caddy")
+	if err := os.MkdirAll(other, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(other, "compose.yaml"), []byte("services:\n  x:\n    labels: {caddy: web.example.test}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	e, _ := rt.c.open()
+	r, err := e.planRemoval(context.Background(), "web")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(r.plan.DNS) != 0 || r.dns != nil || !strings.Contains(strings.Join(r.plan.DNSManual, "\n"), "web.example.test: also a site of caddy") {
+		t.Errorf("dns %v, manual %v", r.plan.DNS, r.plan.DNSManual)
+	}
+}
+
+// An apply that read the stacks before a removal took the lock skips the
+// removed stack instead of bringing it back.
+func TestApplySkipsAStackRemovedMeanwhile(t *testing.T) {
+	c, dir, _ := rollbackFleet(t)
+	old := beforeStackLock
+	t.Cleanup(func() { beforeStackLock = old })
+	beforeStackLock = func(name string) {
+		tgit(t, dir, "rm", "-rq", "stacks/"+name)
+		tgit(t, dir, "commit", "-qm", "remove", "--no-verify")
+	}
+	var out bytes.Buffer
+	if err := runApply(context.Background(), c, []string{"web"}, applyOptions{yes: true, noLock: true}, &out, &out); err != nil {
+		t.Fatalf("%v\n%s", err, out.String())
+	}
+	if !strings.Contains(out.String(), "web: removed meanwhile; skipped") {
+		t.Errorf("output:\n%s", out.String())
+	}
+	if _, err := os.Stat(deploy.StackDir(c.stateDir, "web")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the removed stack was applied: %v", err)
+	}
+}
+
+func TestWorkFiles(t *testing.T) {
+	dir := t.TempDir()
+	for f, content := range map[string]string{
+		".nepfleet/manifest.json": `{"files": ["compose.yaml", ".env", "files/app.conf"]}`,
+		"compose.yaml":            "services: {}\n", ".env": "A=1\n", "files/app.conf": "x\n",
+		"data/db.sqlite": "x", "notes.txt": "x", "files/written-by-app.log": "x",
+	} {
+		p := filepath.Join(dir, f)
+		if err := os.MkdirAll(filepath.Dir(p), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "empty"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	managed, data := workFiles(dir)
+	slices.Sort(managed)
+	if !slices.Equal(managed, []string{".env", "compose.yaml", "files/app.conf"}) || !slices.Equal(data, []string{"data/", "files/", "notes.txt"}) {
+		t.Fatalf("managed %v, data %v", managed, data)
+	}
+	if err := cleanWorkDir(dir, managed); err != nil {
+		t.Fatal(err)
+	}
+	for f, want := range map[string]bool{"compose.yaml": false, "files/app.conf": false, ".nepfleet": false, "empty": false,
+		"data/db.sqlite": true, "notes.txt": true, "files/written-by-app.log": true} {
+		if _, err := os.Stat(filepath.Join(dir, f)); (err == nil) != want {
+			t.Errorf("%s: exists %v, want %v", f, err == nil, want)
+		}
 	}
 }
 
