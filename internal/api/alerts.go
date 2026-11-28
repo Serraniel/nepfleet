@@ -4,8 +4,11 @@ package api
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strings"
+	"sync"
+	"time"
 	"unicode/utf8"
 
 	"github.com/Serraniel/nepfleet/internal/auth"
@@ -65,8 +68,56 @@ func (a *Alert) clean() {
 	a.Detail = strings.TrimSpace(clip(a.Detail, alertDetail))
 }
 
+// alertRepeatWindow is how long the same alert (source, rule and container)
+// is held back after it went out once. A tool that fires per log line, or a
+// loop between a tool and a log it watches, would otherwise flood the event
+// list and every channel.
+const alertRepeatWindow = time.Minute
+
+// alertRepeats counts alerts held back, per source, rule and container.
+type alertRepeats struct {
+	mu   sync.Mutex
+	now  func() time.Time
+	seen map[string]*alertSeen
+}
+
+type alertSeen struct {
+	sent    time.Time
+	skipped int
+}
+
+// pass says whether a goes out now, and how many like it were held back
+// since the last one that did.
+func (p *alertRepeats) pass(a Alert) (bool, int) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	now := p.now()
+	if p.seen == nil {
+		p.seen = map[string]*alertSeen{}
+	}
+	for k, s := range p.seen {
+		if now.Sub(s.sent) > 10*alertRepeatWindow && s.skipped == 0 {
+			delete(p.seen, k) // bounded: only recent alerts are kept
+		}
+	}
+	key := a.Source + "\x00" + a.Rule + "\x00" + a.Container
+	s := p.seen[key]
+	if s == nil {
+		p.seen[key] = &alertSeen{sent: now}
+		return true, 0
+	}
+	if now.Sub(s.sent) < alertRepeatWindow {
+		s.skipped++
+		return false, 0
+	}
+	skipped := s.skipped
+	s.sent, s.skipped = now, 0
+	return true, skipped
+}
+
 // handleAlert takes an alert from a notify token (or admin, or a person).
 func handleAlert(o Options) http.HandlerFunc {
+	repeats := &alertRepeats{now: time.Now}
 	return func(w http.ResponseWriter, r *http.Request) {
 		if o.Alert == nil {
 			http.Error(w, "no fleet", http.StatusServiceUnavailable)
@@ -92,10 +143,21 @@ func handleAlert(o Options) http.HandlerFunc {
 			http.Error(w, "an alert needs a rule or a detail", http.StatusBadRequest)
 			return
 		}
+		ok, skipped := repeats.pass(a)
+		if !ok {
+			// Taken, not lost: the next one after the window says how many.
+			w.WriteHeader(http.StatusAccepted)
+			return
+		}
+		if skipped > 0 {
+			a.Detail = strings.TrimSpace(fmt.Sprintf("%s\n\n(%d more like this in the last minute)", a.Detail, skipped))
+		}
 		if writeErr(w, o.Alert(r.Context(), a)) {
 			return
 		}
-		logf("api: alert %q from %s via %s (token %s)", a.Rule, a.Source, t.Name, t.ID)
+		// Never the rule or the detail: a tool watching this log for words
+		// like "fatal" would alert on its own alert, and loop.
+		logf("api: alert from %s via %s (token %s)", a.Source, t.Name, t.ID)
 		w.WriteHeader(http.StatusAccepted)
 	}
 }

@@ -114,7 +114,7 @@ Uptime alerts stay in Uptime Kuma, which has its own notification integrations. 
 
 ## Alerts from other tools
 
-Tools such as Dozzle find problems NepFleet can't see, like a log line that says `panic`. They send them to `POST /api/v1/alerts` on `nepfleet serve`, and NepFleet records them in the event feed and sends them to the channels, with the same dedup and quiet hours as its own events:
+Tools such as Dozzle find problems NepFleet can't see, like a log line that says `panic`. They send them to `POST /api/v1/alerts` on `nepfleet serve`, and NepFleet records them in the event feed and sends them to the channels, with the same dedup and quiet hours as its own events. The same alert (source, rule and container) goes out at most once a minute; the next one after that says how many were held back. NepFleet's log line for an alert names only the source and token, never the rule or the line, so a tool watching NepFleet's log can't alert on its own alerts:
 
 ```sh
 nepfleet token create --name dozzle --scope notify --expires 365d
