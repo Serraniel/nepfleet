@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
@@ -133,5 +134,41 @@ func TestSSHErrorRefusedLogin(t *testing.T) {
 	err := sshError(Target{Host: "vps"}, "user@vps: Permission denied (publickey).", errors.New("exit status 255"))
 	if err == nil || !strings.Contains(err.Error(), "authorized_keys of your user") {
 		t.Errorf("%v", err)
+	}
+	if !errors.Is(err, ErrLoginRefused) {
+		t.Error("a refused login must say so, so it isn't repeated quickly")
+	}
+	if !errors.Is(&LockedKeyError{Keys: []string{"k"}}, ErrLoginRefused) {
+		t.Error("a locked key is a refused login too")
+	}
+}
+
+// The server ending the connection before the login (sshd's penalties for
+// failed logins) is told apart from other failures.
+func TestSSHErrorCutBeforeLogin(t *testing.T) {
+	for _, stderr := range []string{
+		"kex_exchange_identification: read: Connection reset by peer\r\nConnection reset by 203.0.113.10 port 22",
+		"kex_exchange_identification: Connection closed by remote host",
+		"Connection closed by 203.0.113.10 port 22",
+	} {
+		if err := sshError(Target{Host: "vps"}, stderr, errors.New("exit status 255")); !errors.Is(err, ErrCutBeforeLogin) {
+			t.Errorf("%q: %v", stderr, err)
+		}
+	}
+	if err := sshError(Target{Host: "vps"}, "ssh: connect to host vps port 22: Connection refused", errors.New("exit status 255")); errors.Is(err, ErrCutBeforeLogin) {
+		t.Errorf("nothing listening isn't a cut: %v", err)
+	}
+}
+
+// With a control directory, commands share one connection per machine.
+func TestSSHArgsShareConnection(t *testing.T) {
+	joined := strings.Join(SSH{ControlDir: "/state/mux"}.Args(Target{Host: "nas"}), " ")
+	for _, want := range []string{"ControlMaster=auto", "ControlPath=" + filepath.Join("/state/mux", "%C"), "ControlPersist=60"} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("missing %q in %s", want, joined)
+		}
+	}
+	if strings.Contains(strings.Join(SSH{}.Args(Target{Host: "nas"}), " "), "ControlMaster") {
+		t.Error("without a control directory, no sharing")
 	}
 }

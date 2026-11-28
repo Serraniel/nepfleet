@@ -34,11 +34,13 @@ type fakeRemote struct {
 	cut      chan struct{} // closing it drops the connection once
 	events   []events.Event
 	hold     chan struct{} // /api/v1/slow answers once it's closed
+	attempts int           // logins tried, failed or not
 }
 
 func (f *fakeRemote) MintToken(context.Context, remote.Target, string, string) (remote.Token, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.attempts++
 	if f.mintErr != nil {
 		return remote.Token{}, f.mintErr
 	}
