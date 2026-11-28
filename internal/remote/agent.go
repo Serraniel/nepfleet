@@ -288,7 +288,7 @@ func UnlockableKey(path string) (string, error) {
 	return resolved, nil
 }
 
-// ErrNoAgent: no SSH agent answers on SSH_AUTH_SOCK. The control daemon
+// ErrNoAgent means no SSH agent answers on SSH_AUTH_SOCK. The control daemon
 // supervises its own and starts a new one instead; the CLI says this.
 var ErrNoAgent = errors.New("no SSH agent runs: start one (or the NepFleet app), then try again")
 
