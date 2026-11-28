@@ -164,6 +164,11 @@ func (s *Server) runTunnel(ctx context.Context, t *tunnel, name string, target r
 	}()
 	backoff := s.retry()
 	for ctx.Err() == nil {
+		if s.Agent != nil {
+			// A dead agent is replaced first: ssh then reports a key with a
+			// passphrase as locked, and the app asks for it.
+			_ = s.Agent()
+		}
 		up, err := s.connectOnce(ctx, t, name, target)
 		if ctx.Err() != nil {
 			return
