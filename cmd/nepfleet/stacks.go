@@ -1428,7 +1428,7 @@ func gitRevision(dir string) (commit string, dirty bool) {
 }
 
 func gitOut(dir string, args ...string) (string, error) {
-	cmd := exec.Command("git", args...)
+	cmd := exec.Command("git", args...) //nolint:gosec // no shell: git, with each caller's fixed subcommand and paths after "--"
 	cmd.Dir = dir
 	out, err := cmd.CombinedOutput()
 	if err != nil {
