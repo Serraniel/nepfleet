@@ -119,3 +119,32 @@ func TestPlanErrors(t *testing.T) {
 		t.Errorf("internal: %d %s", rec.Code, rec.Body)
 	}
 }
+
+// Listing stacks: a stack.yaml with a mistake is said, as 422; a fleet that
+// can't be read is a generic 500. The same for one stack and for metrics.
+func TestStacksErrors(t *testing.T) {
+	tokens := &auth.Store{Dir: t.TempDir()}
+	tok, _, err := tokens.Create("ui", auth.ScopeRead, nil, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stacksErr error
+	h := Handler(Options{Tokens: tokens, Stacks: func() ([]StackInfo, error) { return nil, stacksErr }})
+	get := func(path string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req.Header.Set("Authorization", "Bearer "+tok)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+	for _, path := range []string{"/api/v1/stacks", "/api/v1/stacks/sure", "/metrics"} {
+		stacksErr = FleetError{Reason: "stacks/sure/stack.yaml: spec.target is required"}
+		if rec := get(path); rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), "spec.target is required") {
+			t.Errorf("%s, invalid: %d %s", path, rec.Code, rec.Body)
+		}
+		stacksErr = errors.New("open /srv/fleet/stacks: permission denied")
+		if rec := get(path); rec.Code != http.StatusInternalServerError || strings.Contains(rec.Body.String(), "/srv") {
+			t.Errorf("%s, internal: %d %s", path, rec.Code, rec.Body)
+		}
+	}
+}

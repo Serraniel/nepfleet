@@ -76,7 +76,7 @@ The server describes itself in [OpenAPI 3.1](../internal/api/openapi.yaml) at `G
 - **Stacks a token doesn't cover:** a token limited to stacks gets `404` for the others, the same as for a stack that doesn't exist.
 - **Fresh reads:** every request reads the fleet repository again, so edits and pulls show up without a restart.
 - **One operation at a time:** plans fetch template sources and render, so they run one after another.
-- **Errors:** a stack that can't be read gets `500` with a generic message. The details (paths, git output) only go to the server's log. A stack its owner has to fix (a required input without a value, a template it can't use) gets `422` with the reason; see [stack problems](#stack-problems).
+- **Errors:** a stack that can't be read gets `500` with a generic message. The details (paths, git output) only go to the server's log. A stack its owner has to fix (a required input without a value, a template it can't use) gets `422` with the reason; see [stack problems](#stack-problems). So does a fleet repository that doesn't validate, such as a stack.yaml with a mistake, when listing stacks.
 
 ## Stack problems
 

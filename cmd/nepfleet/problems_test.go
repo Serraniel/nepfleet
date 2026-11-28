@@ -155,6 +155,28 @@ func TestUnplannable(t *testing.T) {
 	}
 }
 
+// A stack.yaml with a mistake is the owner's to fix: the list says which;
+// a fleet that can't be read stays an internal error.
+func TestFleetErr(t *testing.T) {
+	c, dir := newStackFleet(t)
+	if _, err := newStackAPI(c, api.NewStack{Template: "hello", Source: "local", Name: "sure", Values: map[string]string{"GREETING": "hi"}}, "Ada"); err != nil {
+		t.Fatal(err)
+	}
+	stackFile := filepath.Join(dir, "stacks", "sure", "stack.yaml")
+	if err := os.WriteFile(stackFile, []byte("apiVersion: nepfleet/v1alpha1\nkind: Stack\nmetadata: {name: sure}\nspec: {apply: auto}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err := stackInfos(dir, c.host, nil)
+	var fe api.FleetError
+	if !errors.As(err, &fe) || !strings.Contains(fe.Reason, "spec.target is required") || strings.Contains(fe.Reason, dir) {
+		t.Fatalf("not told: %v", err)
+	}
+	_, err = stackInfos(filepath.Join(dir, "gone"), c.host, nil)
+	if err == nil || errors.As(err, &fe) {
+		t.Errorf("an unreadable fleet must stay internal: %v", err)
+	}
+}
+
 func TestPublicReason(t *testing.T) {
 	e := &env{fleet: &fleet.Fleet{Dir: "/srv/fleet"}}
 	cases := map[string]string{

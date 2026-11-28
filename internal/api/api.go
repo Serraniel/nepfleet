@@ -85,6 +85,13 @@ type UnplannableError struct {
 
 func (e *UnplannableError) Error() string { return e.Reason }
 
+// FleetError is a fleet repository that doesn't validate, such as a
+// stack.yaml with a mistake: its owner fixes it in the files, so the reason
+// is told, as 422. A repository that can't be read is an internal error.
+type FleetError struct{ Reason string }
+
+func (e FleetError) Error() string { return e.Reason }
+
 // ProblemInput names an input of a stack's template.
 type ProblemInput struct {
 	Name  string `json:"name"`
@@ -295,8 +302,7 @@ func Handler(o Options) http.Handler {
 			return
 		}
 		all, err := o.Stacks()
-		if err != nil {
-			http.Error(w, "the fleet cannot be read", http.StatusInternalServerError)
+		if writeErr(w, err) {
 			return
 		}
 		t, _ := TokenFrom(r.Context())
@@ -318,8 +324,7 @@ func Handler(o Options) http.Handler {
 			return
 		}
 		all, err := o.Stacks()
-		if err != nil {
-			http.Error(w, "the fleet cannot be read", http.StatusInternalServerError)
+		if writeErr(w, err) {
 			return
 		}
 		i := slices.IndexFunc(all, func(s StackInfo) bool { return s.Name == name })
@@ -569,6 +574,7 @@ func forStack(scope string, next func(http.ResponseWriter, *http.Request, string
 func writeErr(w http.ResponseWriter, err error) bool {
 	var unplannable *UnplannableError
 	var invalid InvalidError
+	var fleetErr FleetError
 	switch {
 	case err == nil:
 		return false
@@ -586,7 +592,10 @@ func writeErr(w http.ResponseWriter, err error) bool {
 		}{unplannable.Reason, unplannable.Problems})
 	case errors.As(err, &invalid):
 		http.Error(w, err.Error(), http.StatusUnprocessableEntity)
+	case errors.As(err, &fleetErr):
+		http.Error(w, "the fleet repository doesn't validate: "+fleetErr.Reason, http.StatusUnprocessableEntity)
 	default:
+		// I/O, decrypting, git: details with paths, for the server's log only.
 		logf("api: %v", err)
 		http.Error(w, "the stack cannot be read; see the server log", http.StatusInternalServerError)
 	}

@@ -145,12 +145,28 @@ var absPath = regexp.MustCompile(`(^|[\s"'(\[])/[^\s"':)\]]+`)
 // server's paths (the fleet repository's become relative, template clones and
 // anything else absolute go).
 func publicReason(e *env, err error) string {
-	dirs := []string{e.fleet.Dir}
+	return scrubReason(err, e.fleet.Dir)
+}
+
+func scrubReason(err error, fleetDir string) string {
+	dirs := []string{fleetDir}
 	if cache, cerr := os.UserCacheDir(); cerr == nil {
 		dirs = append(dirs, filepath.Join(cache, "nepfleet", "sources"))
 	}
 	msg := cleanReason(err, dirs...)
 	return absPath.ReplaceAllString(msg, "$1…")
+}
+
+// fleetErr tells a fleet repository that doesn't validate (a stack.yaml with
+// a mistake, two stacks of one name) apart from one that can't be read: the
+// first is its owner's to fix, and the API says why. Reading a file failing
+// stays an internal error, for the server's log.
+func fleetErr(fleetDir string, err error) error {
+	var pe *fs.PathError
+	if err == nil || errors.As(err, &pe) {
+		return err
+	}
+	return api.FleetError{Reason: scrubReason(err, fleetDir)}
 }
 
 // templateProblems finds what's wrong with s's template or inputs without

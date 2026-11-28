@@ -963,11 +963,11 @@ func serveTLS(cert, key, domain, stateDir string) (*tls.Config, error) {
 func stackInfos(dir, host string, states map[string]string) ([]api.StackInfo, error) {
 	f, err := fleet.Load(dir)
 	if err != nil {
-		return nil, err
+		return nil, fleetErr(dir, err)
 	}
 	all, err := f.Stacks()
 	if err != nil {
-		return nil, err
+		return nil, fleetErr(dir, err)
 	}
 	out := make([]api.StackInfo, 0, len(all))
 	for _, s := range all {
