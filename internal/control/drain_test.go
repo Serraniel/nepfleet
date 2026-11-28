@@ -54,6 +54,7 @@ func TestDrainAnswersRequestReadAfterStopBegan(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the request was dropped: %v", err)
 	}
+	defer func() { _ = res.Body.Close() }()
 	var body strings.Builder
 	_, _ = bufio.NewReader(res.Body).WriteTo(&body)
 	if res.StatusCode != http.StatusOK || body.String() != "ok" {
