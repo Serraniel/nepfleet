@@ -76,7 +76,7 @@ The server describes itself in [OpenAPI 3.1](../internal/api/openapi.yaml) at `G
 - **Stacks a token doesn't cover:** a token limited to stacks gets `404` for the others, the same as for a stack that doesn't exist.
 - **Fresh reads:** every request reads the fleet repository again, so edits and pulls show up without a restart.
 - **One operation at a time:** plans fetch template sources and render, so they run one after another.
-- **Errors:** a stack that can't be read gets `500` with a generic message. The details (paths, git output) only go to the server's log.
+- **Errors:** a stack that can't be read gets `500` with a generic message. The details (paths, git output) only go to the server's log. A stack its owner has to fix (a required input without a value, a template it can't use) gets `422` with the reason; see [stack problems](#stack-problems).
 
 ## Stack problems
 
@@ -84,8 +84,10 @@ A stack's `problems` say what a person has to fix: `[{kind, message, inputs}]`.
 
 - **`missing-input`:** required inputs of its template have no value, often after a newer template version asks for one. `inputs` names them: `[{name, title}]`. Set them with `PUT /api/v1/stacks/{name}/inputs`.
 - **`template`:** the template can't be used, for example it doesn't validate or it needs a newer NepFleet.
-- **`plan`:** any other reason the stack can't be planned, with the error.
+- **`plan`:** any other reason the stack can't be planned. Values that don't fit their inputs are named; for internal errors (reading files, decrypting) the message says to look at the server's log.
 - **`update-blocked`:** a template update or a plan waits for a decision, such as a new major version with a migration, or destructive changes on an `apply: auto` stack.
+
+When a plan, an apply, the rendered files, the updates or a stack's SBOM fail for such a reason, the answer is `422` with `{"error": "sure: ADMIN_EMAIL is required", "problems": [...]}`, not the generic `500`. Messages never hold secret values or paths outside the fleet repository.
 
 Listing stacks plans nothing. The problems come from the plans the server makes anyway: the reconcile round (`apply: auto` stacks are planned; for the others, the template and its inputs are checked) and plans through the API. Once a stack's files change, its problems are dropped until the next plan looks again. A restart forgets them until the first round, a minute after start.
 

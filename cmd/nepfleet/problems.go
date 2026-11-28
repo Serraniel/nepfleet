@@ -5,14 +5,18 @@ package main
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io/fs"
+	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 
 	"github.com/Serraniel/nepfleet/internal/api"
 	"github.com/Serraniel/nepfleet/internal/fleet"
+	"github.com/Serraniel/nepfleet/internal/render"
 )
 
 // A stack's problems are what keeps it from being planned or updated: a
@@ -108,7 +112,45 @@ func planProblems(e *env, s *fleet.Stack, planErr error) []api.StackProblem {
 	if p := templateProblems(e, s); p != nil {
 		return p
 	}
-	return []api.StackProblem{{Kind: api.ProblemPlan, Message: cleanReason(planErr, e.fleet.Dir)}}
+	// Values that don't fit their inputs are the owner's to fix, and safe to
+	// tell; anything else (I/O, decrypting) is said in the server's log only.
+	msg := "It can't be planned; the server's log says why."
+	var inputErr *render.InputError
+	if errors.As(planErr, &inputErr) {
+		msg = publicReason(e, planErr)
+	}
+	return []api.StackProblem{{Kind: api.ProblemPlan, Message: msg}}
+}
+
+// unplannable turns a plan error the stack's owner fixes (values that don't
+// fit the template's inputs, a template that can't be used) into one the API
+// tells, with its problems. Other errors are returned as they are, for the
+// server's log.
+func unplannable(e *env, s *fleet.Stack, err error) error {
+	if err == nil {
+		return nil
+	}
+	probs := planProblems(e, s, err)
+	var inputErr *render.InputError
+	if !errors.As(err, &inputErr) && (len(probs) == 0 || probs[0].Kind != api.ProblemTemplate) {
+		return err
+	}
+	return &api.UnplannableError{Reason: publicReason(e, err), Problems: probs}
+}
+
+// absPath is an absolute path in a message, after a space, quote or bracket.
+var absPath = regexp.MustCompile(`(^|[\s"'(\[])/[^\s"':)\]]+`)
+
+// publicReason is an error as a client may read it: one line, without the
+// server's paths (the fleet repository's become relative, template clones and
+// anything else absolute go).
+func publicReason(e *env, err error) string {
+	dirs := []string{e.fleet.Dir}
+	if cache, cerr := os.UserCacheDir(); cerr == nil {
+		dirs = append(dirs, filepath.Join(cache, "nepfleet", "sources"))
+	}
+	msg := cleanReason(err, dirs...)
+	return absPath.ReplaceAllString(msg, "$1…")
 }
 
 // templateProblems finds what's wrong with s's template or inputs without
@@ -119,7 +161,7 @@ func templateProblems(e *env, s *fleet.Stack) []api.StackProblem {
 	}
 	tpl, err := e.pinnedTemplate(s)
 	if err != nil {
-		return []api.StackProblem{{Kind: api.ProblemTemplate, Message: cleanReason(err, e.fleet.Dir)}}
+		return []api.StackProblem{{Kind: api.ProblemTemplate, Message: publicReason(e, err)}}
 	}
 	if tpl == nil {
 		return nil

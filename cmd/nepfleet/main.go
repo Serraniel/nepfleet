@@ -419,7 +419,7 @@ func serve(args []string, stderr io.Writer) error {
 					stackProblems.setPlan(s.Dir, files, planProblems(e, s, err))
 				}
 				if err != nil {
-					return nil, err
+					return nil, unplannable(e, s, err)
 				}
 				return apiPlanOf(p.plan)
 			})
@@ -594,7 +594,8 @@ func serve(args []string, stderr io.Writer) error {
 			defer apiMu.Unlock()
 			u, err := withStack(c, stack, func(e *env, s *fleet.Stack) (any, error) {
 				e.resolverOnce()
-				return e.stackUpdates(ctx, s)
+				ups, err := e.stackUpdates(ctx, s)
+				return ups, unplannable(e, s, err)
 			})
 			if err != nil {
 				return nil, err
@@ -775,7 +776,7 @@ func startApply(ctx context.Context, c common, stack, planID string, confirm, up
 	if _, err := withStack(c, stack, func(e *env, s *fleet.Stack) (any, error) {
 		p, err := e.prepareAPI(ctx, s, updateLock)
 		if err != nil {
-			return nil, err
+			return nil, unplannable(e, s, err)
 		}
 		return nil, checkReviewed(p.plan, planID, confirm)
 	}); err != nil {

@@ -5,6 +5,8 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -13,6 +15,7 @@ import (
 	"time"
 
 	"github.com/Serraniel/nepfleet/internal/api"
+	"github.com/Serraniel/nepfleet/internal/fleet"
 )
 
 func TestProblemStore(t *testing.T) {
@@ -112,6 +115,60 @@ func TestStackProblemsMissingInput(t *testing.T) {
 				t.Fatalf("after the next round: %+v\n%s", got, log.String())
 			}
 		})
+	}
+}
+
+// Planning sure through the API says why it can't, with its problems, not
+// "see the server log"; an internal error stays as it is.
+func TestUnplannable(t *testing.T) {
+	c, _ := newStackFleet(t)
+	if _, err := newStackAPI(c, api.NewStack{Template: "hello", Source: "local", Name: "sure", Values: map[string]string{"GREETING": "hi"}}, "Ada"); err != nil {
+		t.Fatal(err)
+	}
+	addTemplateInput(t, c, "    - name: ADMIN_EMAIL\n      type: email\n      title: Admin e-mail\n      required: true\n")
+	_, err := withStack(c, "sure", func(e *env, s *fleet.Stack) (any, error) {
+		_, err := e.prepareAPI(context.Background(), s, false)
+		return nil, unplannable(e, s, err)
+	})
+	var u *api.UnplannableError
+	if !errors.As(err, &u) {
+		t.Fatalf("not told: %v", err)
+	}
+	if u.Reason != "sure: ADMIN_EMAIL is required" {
+		t.Errorf("reason: %q", u.Reason)
+	}
+	if len(u.Problems) != 1 || u.Problems[0].Kind != api.ProblemMissingInput || u.Problems[0].Inputs[0].Name != "ADMIN_EMAIL" {
+		t.Errorf("problems: %+v", u.Problems)
+	}
+
+	e, err := c.open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := e.fleet.LoadStack("sure")
+	if err != nil {
+		t.Fatal(err)
+	}
+	internal := fmt.Errorf("open %s: permission denied", filepath.Join(s.Dir, "values.secret.yaml"))
+	if got := unplannable(e, s, internal); got != internal {
+		t.Errorf("an internal error must stay for the log: %v", got)
+	}
+}
+
+func TestPublicReason(t *testing.T) {
+	e := &env{fleet: &fleet.Fleet{Dir: "/srv/fleet"}}
+	cases := map[string]string{
+		"sure: ADMIN_EMAIL is required":                       "sure: ADMIN_EMAIL is required",
+		"/srv/fleet/stacks/sure/stack.yaml: bad":              "stacks/sure/stack.yaml: bad",
+		"template: open /var/cache/x/template.yaml: no such":  "template: open …: no such",
+		`"DOMAIN" is not https://example.test/a`:              `"DOMAIN" is not https://example.test/a`,
+		"first line\nsecond with /etc/passwd":                 "first line",
+		"read (/home/someone/.cache/nepfleet/sources/t.yaml)": "read (…)",
+	}
+	for in, want := range cases {
+		if got := publicReason(e, errors.New(in)); got != want {
+			t.Errorf("%q: %q, want %q", in, got, want)
+		}
 	}
 }
 

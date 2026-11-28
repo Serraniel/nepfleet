@@ -2056,6 +2056,9 @@ func renderAPI(c common, stack string) ([]api.RenderedFile, error) {
 	}
 	p, err := e.prepare(s)
 	if err != nil {
+		if u := unplannable(e, s, err); u != err {
+			return nil, u
+		}
 		return nil, api.InvalidError{Reason: cleanReason(err, e.fleet.Dir)}
 	}
 	paths := slices.Sorted(maps.Keys(p.out.Files))

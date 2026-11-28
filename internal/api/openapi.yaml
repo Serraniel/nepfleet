@@ -149,6 +149,21 @@ paths:
               schema: { $ref: "#/components/schemas/Plan" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "404": { $ref: "#/components/responses/NotFound" }
+        "422":
+          description: >-
+            It can't be planned for a reason its owner fixes: values that don't fit the template's
+            inputs, or a template that can't be used. Other errors are a 500 with a generic text;
+            the details go to the server's log.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [error]
+                properties:
+                  error: { type: string, description: "e.g. sure: ADMIN_EMAIL is required" }
+                  problems:
+                    type: array
+                    items: { $ref: "#/components/schemas/StackProblem" }
   /api/v1/stacks/{name}/apply:
     post:
       tags: [stacks]

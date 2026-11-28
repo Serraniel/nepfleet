@@ -3,9 +3,12 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -71,5 +74,48 @@ func TestOneStack(t *testing.T) {
 		if code := get(p).Code; code != http.StatusNotFound {
 			t.Errorf("%s: %d", p, code)
 		}
+	}
+}
+
+// A plan that fails for a reason the owner fixes says it, with the problems;
+// an internal error stays in the log.
+func TestPlanErrors(t *testing.T) {
+	tokens := &auth.Store{Dir: t.TempDir()}
+	tok, _, err := tokens.Create("ui", auth.ScopeRead, nil, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	problem := StackProblem{Kind: ProblemMissingInput, Message: "m", Inputs: []ProblemInput{{Name: "ADMIN_EMAIL", Title: "Admin e-mail"}}}
+	var planErr error
+	h := Handler(Options{Tokens: tokens, Plan: func(context.Context, string, bool) (any, error) { return nil, planErr }})
+	plan := func() *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/stacks/sure/plan", nil)
+		req.Header.Set("Authorization", "Bearer "+tok)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+
+	planErr = &UnplannableError{Reason: "sure: ADMIN_EMAIL is required", Problems: []StackProblem{problem}}
+	rec := plan()
+	var body struct {
+		Error    string         `json:"error"`
+		Problems []StackProblem `json:"problems"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil || rec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("%d %v: %s", rec.Code, err, rec.Body)
+	}
+	if body.Error != "sure: ADMIN_EMAIL is required" || len(body.Problems) != 1 || body.Problems[0].Inputs[0].Name != "ADMIN_EMAIL" {
+		t.Errorf("%+v", body)
+	}
+
+	planErr = InvalidError{Reason: "bad value"}
+	if rec := plan(); rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), "bad value") {
+		t.Errorf("invalid: %d %s", rec.Code, rec.Body)
+	}
+
+	planErr = errors.New("open /srv/fleet/stacks/sure/values.secret.yaml: permission denied")
+	if rec := plan(); rec.Code != http.StatusInternalServerError || strings.Contains(rec.Body.String(), "/srv") {
+		t.Errorf("internal: %d %s", rec.Code, rec.Body)
 	}
 }

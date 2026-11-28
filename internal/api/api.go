@@ -74,6 +74,17 @@ type StackProblem struct {
 	Inputs []ProblemInput `json:"inputs,omitempty"`
 }
 
+// UnplannableError is a stack that can't be planned for a reason its owner
+// fixes (a required input without a value, a template it can't use): the
+// reason is told to the client, with the problems as GET /api/v1/stacks lists
+// them, as 422. Internal errors (I/O, decrypting) stay in the server's log.
+type UnplannableError struct {
+	Reason   string
+	Problems []StackProblem
+}
+
+func (e *UnplannableError) Error() string { return e.Reason }
+
 // ProblemInput names an input of a stack's template.
 type ProblemInput struct {
 	Name  string `json:"name"`
@@ -556,6 +567,8 @@ func forStack(scope string, next func(http.ResponseWriter, *http.Request, string
 // writeErr answers an error without internals (paths, git output), which
 // go to the server's log. It reports whether there was one.
 func writeErr(w http.ResponseWriter, err error) bool {
+	var unplannable *UnplannableError
+	var invalid InvalidError
 	switch {
 	case err == nil:
 		return false
@@ -564,6 +577,15 @@ func writeErr(w http.ResponseWriter, err error) bool {
 	case errors.Is(err, ErrBusy):
 		w.Header().Set("Retry-After", "10")
 		http.Error(w, err.Error(), http.StatusServiceUnavailable)
+	case errors.As(err, &unplannable):
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusUnprocessableEntity)
+		_ = json.NewEncoder(w).Encode(struct {
+			Error    string         `json:"error"`
+			Problems []StackProblem `json:"problems,omitempty"`
+		}{unplannable.Reason, unplannable.Problems})
+	case errors.As(err, &invalid):
+		http.Error(w, err.Error(), http.StatusUnprocessableEntity)
 	default:
 		logf("api: %v", err)
 		http.Error(w, "the stack cannot be read; see the server log", http.StatusInternalServerError)
