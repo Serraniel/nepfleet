@@ -129,6 +129,35 @@ paths:
               schema: { $ref: "#/components/schemas/StackInfo" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "404": { $ref: "#/components/responses/NotFound" }
+    delete:
+      tags: [stacks]
+      operationId: removeStack
+      summary: Remove the stack as its reviewed removal plan says, as a job
+      description: >-
+        As nepfleet remove: a backup of its volumes (unless skipBackup), its
+        containers and networks, its directory in one commit, its data only with
+        deleteData and confirm set to the stack's name, the DNS records Caddy kept
+        for it that point at this host alone, and its tokens and sign-on client.
+        The job's result is a RemovalReport. Needs the edit scope (deleteData: an
+        admin token), and a recent verification for a person.
+      parameters:
+        - { $ref: "#/components/parameters/StackName" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/RemoveRequest" }
+      responses:
+        "202":
+          description: Started
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Job" }
+        "400": { description: Not the expected body }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { description: "The scope isn't edit (admin to delete the data), or `{\"verify\": true}`" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { description: "The plan changed, the removal is refused (the reason is the body), confirm isn't the stack's name, or another operation runs" }
   /api/v1/stacks/{name}/plan:
     get:
       tags: [stacks]
@@ -1240,36 +1269,6 @@ paths:
         "403": { description: The scope isn't edit }
         "404": { $ref: "#/components/responses/NotFound" }
         "503": { description: Another operation runs; try again }
-  /api/v1/stacks/{name}:
-    delete:
-      tags: [stacks]
-      operationId: removeStack
-      summary: Remove the stack as its reviewed removal plan says, as a job
-      description: >-
-        As nepfleet remove: a backup of its volumes (unless skipBackup), its
-        containers and networks, its directory in one commit, its data only with
-        deleteData and confirm set to the stack's name, the DNS records Caddy kept
-        for it that point at this host alone, and its tokens and sign-on client.
-        The job's result is a RemovalReport. Needs the edit scope (deleteData: an
-        admin token), and a recent verification for a person.
-      parameters:
-        - { $ref: "#/components/parameters/StackName" }
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { $ref: "#/components/schemas/RemoveRequest" }
-      responses:
-        "202":
-          description: Started
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/Job" }
-        "400": { description: Not the expected body }
-        "401": { $ref: "#/components/responses/Unauthorized" }
-        "403": { description: "The scope isn't edit (admin to delete the data), or `{\"verify\": true}`" }
-        "404": { $ref: "#/components/responses/NotFound" }
-        "409": { description: "The plan changed, the removal is refused (the reason is the body), confirm isn't the stack's name, or another operation runs" }
   /api/v1/import/compose:
     get:
       tags: [stacks]
