@@ -47,6 +47,37 @@ type StackInfo struct {
 	// State is running, unhealthy, partial or stopped, from this host's containers;
 	// empty for stacks on other hosts, swarm stacks, and ones not applied.
 	State string `json:"state,omitempty"`
+	// Problems keep it from being planned or updated, from the last plan or
+	// reconcile round while its files are unchanged since. None when it's fine
+	// or nothing looked yet.
+	Problems []StackProblem `json:"problems,omitempty"`
+}
+
+// The kinds of StackProblem.
+const (
+	// ProblemMissingInput: required inputs have no value (Inputs names them).
+	ProblemMissingInput = "missing-input"
+	// ProblemTemplate: the template can't be used, e.g. it's invalid or needs
+	// a newer NepFleet.
+	ProblemTemplate = "template"
+	// ProblemPlan: any other reason it can't be planned.
+	ProblemPlan = "plan"
+	// ProblemUpdateBlocked: a template update waits for a person's decision.
+	ProblemUpdateBlocked = "update-blocked"
+)
+
+// StackProblem is something a person has to fix for a stack.
+type StackProblem struct {
+	Kind    string `json:"kind"`
+	Message string `json:"message"`
+	// Inputs are the missing ones, for kind missing-input.
+	Inputs []ProblemInput `json:"inputs,omitempty"`
+}
+
+// ProblemInput names an input of a stack's template.
+type ProblemInput struct {
+	Name  string `json:"name"`
+	Title string `json:"title,omitempty"`
 }
 
 // StackRef is one value a stack takes from another, as {from, value|secret}.
@@ -270,6 +301,28 @@ func Handler(o Options) http.Handler {
 		}
 		writeJSON(w, out)
 	}))
+	mux.HandleFunc("GET /api/v1/stacks/{name}", requireAuth(o, l, auth.ScopeRead, forStack(auth.ScopeRead, func(w http.ResponseWriter, r *http.Request, name string) {
+		if o.Stacks == nil {
+			http.Error(w, "no fleet", http.StatusServiceUnavailable)
+			return
+		}
+		all, err := o.Stacks()
+		if err != nil {
+			http.Error(w, "the fleet cannot be read", http.StatusInternalServerError)
+			return
+		}
+		i := slices.IndexFunc(all, func(s StackInfo) bool { return s.Name == name })
+		if i < 0 {
+			http.Error(w, ErrNotFound.Error(), http.StatusNotFound)
+			return
+		}
+		s := all[i]
+		t, _ := TokenFrom(r.Context())
+		s.Uses = slices.DeleteFunc(slices.Clone(s.Uses), func(u StackRef) bool {
+			return !t.Allows(auth.ScopeRead, u.From)
+		})
+		writeJSON(w, s)
+	})))
 	mux.HandleFunc("GET /api/v1/stacks/{name}/plan", requireAuth(o, l, auth.ScopeRead, forStack(auth.ScopeRead, func(w http.ResponseWriter, r *http.Request, name string) {
 		if o.Plan == nil {
 			http.Error(w, "no fleet", http.StatusServiceUnavailable)
