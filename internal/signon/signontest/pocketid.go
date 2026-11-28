@@ -130,6 +130,14 @@ func (p *PocketID) serve(w http.ResponseWriter, r *http.Request) {
 		body["id"] = parts[0]
 		p.Clients[parts[0]] = body
 		reply(w, http.StatusOK, body)
+	case len(parts) == 1 && r.Method == http.MethodDelete:
+		if _, ok := p.Clients[parts[0]]; !ok {
+			fail(w, http.StatusNotFound, "OIDC client not found")
+			return
+		}
+		delete(p.Clients, parts[0])
+		delete(p.Secrets, parts[0])
+		w.WriteHeader(http.StatusNoContent)
 	case len(parts) == 2 && parts[1] == "secrets" && r.Method == http.MethodGet:
 		if _, ok := p.Clients[parts[0]]; !ok {
 			fail(w, http.StatusNotFound, "OIDC client not found")

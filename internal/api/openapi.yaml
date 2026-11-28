@@ -129,6 +129,35 @@ paths:
               schema: { $ref: "#/components/schemas/StackInfo" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "404": { $ref: "#/components/responses/NotFound" }
+    delete:
+      tags: [stacks]
+      operationId: removeStack
+      summary: Remove the stack as its reviewed removal plan says, as a job
+      description: >-
+        As nepfleet remove: a backup of its volumes (unless skipBackup), its
+        containers and networks, its directory in one commit, its data only with
+        deleteData and confirm set to the stack's name, the DNS records Caddy kept
+        for it that point at this host alone, and its tokens and sign-on client.
+        The job's result is a RemovalReport. Needs the edit scope (deleteData: an
+        admin token), and a recent verification for a person.
+      parameters:
+        - { $ref: "#/components/parameters/StackName" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/RemoveRequest" }
+      responses:
+        "202":
+          description: Started
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Job" }
+        "400": { description: Not the expected body }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { description: "The scope isn't edit (admin to delete the data), or `{\"verify\": true}`" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { description: "The plan changed, the removal is refused (the reason is the body), confirm isn't the stack's name, or another operation runs" }
   /api/v1/stacks/{name}/plan:
     get:
       tags: [stacks]
@@ -1219,6 +1248,27 @@ paths:
         "404": { $ref: "#/components/responses/NotFound" }
         "409": { description: "confirm isn't the stack's name, or another operation runs" }
         "422": { description: "Not an archive name, no volume-backup stack here, or the stack runs elsewhere" }
+  /api/v1/stacks/{name}/removal:
+    get:
+      tags: [stacks]
+      operationId: stackRemovalPlan
+      summary: What removing the stack does, as nepfleet remove shows it (edit scope)
+      description: >-
+        The steps with their defaults (a backup when a volume is marked backup: true,
+        the data kept), the volumes, DNS records, monitors, tokens and sign-on client
+        it touches, and what refuses it. Send its id back to remove it.
+      parameters:
+        - { $ref: "#/components/parameters/StackName" }
+      responses:
+        "200":
+          description: The removal plan
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RemovalPlan" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { description: The scope isn't edit }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "503": { description: Another operation runs; try again }
   /api/v1/import/compose:
     get:
       tags: [stacks]
@@ -1872,7 +1922,7 @@ components:
       properties:
         id: { type: string }
         stack: { type: string, description: "Empty for a fleet-wide job (updates)" }
-        kind: { type: string, enum: [apply, rollback, restore, updates] }
+        kind: { type: string, enum: [apply, rollback, restore, remove, updates] }
         state: { type: string, enum: [running, succeeded, failed] }
         started: { type: string, format: date-time }
         finished: { type: string, format: date-time }
@@ -1887,6 +1937,63 @@ components:
             step: { type: integer, minimum: 1 }
             steps: { type: integer, minimum: 1 }
             text: { type: string }
+        result:
+          description: "What a finished job reports beyond its log: a RemovalReport for remove"
+          oneOf:
+            - { $ref: "#/components/schemas/RemovalReport" }
+    RemovalPlan:
+      type: object
+      required: [id, stack, mode, directory, containers, volumes, workDir, workData, backup, backupFolder, dns, dnsManual, monitors, tokens, blocked, refused, warnings, steps]
+      properties:
+        id: { type: string, description: Send it back to remove the stack }
+        stack: { type: string }
+        mode: { type: string, enum: [compose, swarm] }
+        directory: { type: string, description: "The stack's folder in the fleet repository, removed in one commit" }
+        containers: { type: array, items: { type: string } }
+        volumes: { type: array, items: { $ref: "#/components/schemas/RemovalVolume" } }
+        workDir: { type: string, description: "The stack's working directory on the server's host; its rendered files are deleted" }
+        workData:
+          type: array
+          items: { type: string }
+          description: "What else the working directory holds, by top-level entry (config/): bind mounts' data. Kept unless the data is deleted too; not in the backup"
+        backup: { type: boolean, description: "A backup is taken by default: a volume is marked backup: true" }
+        backupUnavailable: { type: string, description: Why no backup can be taken }
+        backupFolder: { type: string, description: "Where the archive goes, on the server's host" }
+        dns: { type: array, items: { type: string }, description: "Names whose A and AAAA records Caddy keeps: deleted where they point at this host alone" }
+        dnsProvider: { type: string }
+        dnsManual: { type: array, items: { type: string }, description: "Names NepFleet doesn't delete records of, with why" }
+        monitors: { type: array, items: { type: string }, description: Uptime Kuma monitors from the stack's labels; AutoKuma deletes them }
+        tokens: { type: array, items: { type: string }, description: "The stack's own API tokens, revoked" }
+        signOnClient: { type: string, description: "Its client in the fleet's identity provider, deleted if NepFleet made it" }
+        blocked: { type: array, items: { type: string }, description: "Other stacks need this system stack: force removes it anyway" }
+        refused: { type: array, items: { type: string }, description: Reasons nothing overrides }
+        warnings: { type: array, items: { type: string }, description: "Worth reading first: a fleet that syncs from origin, files git ignores, a token store that can't be read" }
+        steps: { type: array, items: { type: string }, description: "What the removal does, in order, with the defaults" }
+    RemovalVolume:
+      type: object
+      required: [name, key, backup]
+      properties:
+        name: { type: string }
+        key: { type: string, description: Its name in the compose file }
+        backup: { type: boolean }
+    RemoveRequest:
+      type: object
+      required: [plan]
+      properties:
+        plan: { type: string, description: The removal plan's id }
+        skipBackup: { type: boolean }
+        deleteData: { type: boolean, description: Delete the volumes too; needs confirm }
+        confirm: { type: string, description: "The stack's name, to delete the data" }
+        force: { type: boolean, description: Remove a system stack other stacks need }
+    RemovalReport:
+      type: object
+      required: [removed, kept, warnings]
+      properties:
+        commit: { type: string, description: The commit that removed the stack's directory }
+        backup: { type: string, description: "The archive: nepfleet restore <stack> --archive <it>, after a rollback" }
+        removed: { type: array, items: { type: string } }
+        kept: { type: array, items: { type: string }, description: "What stays and why: volumes, DNS records, monitors" }
+        warnings: { type: array, items: { type: string } }
     StackEgress:
       type: object
       required: [mode, sidecars, hosts, addresses, lookedUp]

@@ -152,3 +152,26 @@ func anyStrings(v any) []string {
 	}
 	return out
 }
+
+// Only the client NepFleet made goes; one changed by hand, or gone, stays.
+func TestPocketIDRemove(t *testing.T) {
+	srv := signontest.New(key)
+	defer srv.Close()
+	ctx := context.Background()
+	p := &signon.PocketID{URL: srv.URL, APIKey: key}
+	c := client("wiki.example.test")
+	if removed, err := p.Remove(ctx, c); err != nil || removed {
+		t.Fatalf("no client yet: %v %v", removed, err)
+	}
+	if err := p.Ensure(ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	other := c
+	other.Description = "Made by hand"
+	if removed, err := p.Remove(ctx, other); err != nil || removed || srv.Clients["wiki"] == nil {
+		t.Fatalf("a client NepFleet didn't make stays: %v %v", removed, err)
+	}
+	if removed, err := p.Remove(ctx, c); err != nil || !removed || srv.Clients["wiki"] != nil {
+		t.Fatalf("NepFleet's client goes: %v %v %v", removed, err, srv.Clients["wiki"])
+	}
+}
