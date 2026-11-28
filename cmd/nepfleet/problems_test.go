@@ -150,7 +150,7 @@ func TestUnplannable(t *testing.T) {
 		t.Fatal(err)
 	}
 	internal := fmt.Errorf("open %s: permission denied", filepath.Join(s.Dir, "values.secret.yaml"))
-	if got := unplannable(e, s, internal); got != internal {
+	if got := unplannable(e, s, internal); errors.As(got, &u) || !errors.Is(got, internal) {
 		t.Errorf("an internal error must stay for the log: %v", got)
 	}
 }
