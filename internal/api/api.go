@@ -47,6 +47,55 @@ type StackInfo struct {
 	// State is running, unhealthy, partial or stopped, from this host's containers;
 	// empty for stacks on other hosts, swarm stacks, and ones not applied.
 	State string `json:"state,omitempty"`
+	// Problems keep it from being planned or updated, from the last plan or
+	// reconcile round while its files are unchanged since. None when it's fine
+	// or nothing looked yet.
+	Problems []StackProblem `json:"problems,omitempty"`
+}
+
+// The kinds of StackProblem.
+const (
+	// ProblemMissingInput: required inputs have no value (Inputs names them).
+	ProblemMissingInput = "missing-input"
+	// ProblemTemplate: the template can't be used, e.g. it's invalid or needs
+	// a newer NepFleet.
+	ProblemTemplate = "template"
+	// ProblemPlan: any other reason it can't be planned.
+	ProblemPlan = "plan"
+	// ProblemUpdateBlocked: a template update waits for a person's decision.
+	ProblemUpdateBlocked = "update-blocked"
+)
+
+// StackProblem is something a person has to fix for a stack.
+type StackProblem struct {
+	Kind    string `json:"kind"`
+	Message string `json:"message"`
+	// Inputs are the missing ones, for kind missing-input.
+	Inputs []ProblemInput `json:"inputs,omitempty"`
+}
+
+// UnplannableError is a stack that can't be planned for a reason its owner
+// fixes (a required input without a value, a template it can't use): the
+// reason is told to the client, with the problems as GET /api/v1/stacks lists
+// them, as 422. Internal errors (I/O, decrypting) stay in the server's log.
+type UnplannableError struct {
+	Reason   string
+	Problems []StackProblem
+}
+
+func (e *UnplannableError) Error() string { return e.Reason }
+
+// FleetError is a fleet repository that doesn't validate, such as a
+// stack.yaml with a mistake: its owner fixes it in the files, so the reason
+// is told, as 422. A repository that can't be read is an internal error.
+type FleetError struct{ Reason string }
+
+func (e FleetError) Error() string { return e.Reason }
+
+// ProblemInput names an input of a stack's template.
+type ProblemInput struct {
+	Name  string `json:"name"`
+	Title string `json:"title,omitempty"`
 }
 
 // StackRef is one value a stack takes from another, as {from, value|secret}.
@@ -258,8 +307,7 @@ func Handler(o Options) http.Handler {
 			return
 		}
 		all, err := o.Stacks()
-		if err != nil {
-			http.Error(w, "the fleet cannot be read", http.StatusInternalServerError)
+		if writeErr(w, err) {
 			return
 		}
 		t, _ := TokenFrom(r.Context())
@@ -275,6 +323,27 @@ func Handler(o Options) http.Handler {
 		}
 		writeJSON(w, out)
 	}))
+	mux.HandleFunc("GET /api/v1/stacks/{name}", requireAuth(o, l, auth.ScopeRead, forStack(auth.ScopeRead, func(w http.ResponseWriter, r *http.Request, name string) {
+		if o.Stacks == nil {
+			http.Error(w, "no fleet", http.StatusServiceUnavailable)
+			return
+		}
+		all, err := o.Stacks()
+		if writeErr(w, err) {
+			return
+		}
+		i := slices.IndexFunc(all, func(s StackInfo) bool { return s.Name == name })
+		if i < 0 {
+			http.Error(w, ErrNotFound.Error(), http.StatusNotFound)
+			return
+		}
+		s := all[i]
+		t, _ := TokenFrom(r.Context())
+		s.Uses = slices.DeleteFunc(slices.Clone(s.Uses), func(u StackRef) bool {
+			return !t.Allows(auth.ScopeRead, u.From)
+		})
+		writeJSON(w, s)
+	})))
 	mux.HandleFunc("GET /api/v1/stacks/{name}/plan", requireAuth(o, l, auth.ScopeRead, forStack(auth.ScopeRead, func(w http.ResponseWriter, r *http.Request, name string) {
 		if o.Plan == nil {
 			http.Error(w, "no fleet", http.StatusServiceUnavailable)
@@ -509,6 +578,9 @@ func forStack(scope string, next func(http.ResponseWriter, *http.Request, string
 // writeErr answers an error without internals (paths, git output), which
 // go to the server's log. It reports whether there was one.
 func writeErr(w http.ResponseWriter, err error) bool {
+	var unplannable *UnplannableError
+	var invalid InvalidError
+	var fleetErr FleetError
 	switch {
 	case err == nil:
 		return false
@@ -517,7 +589,19 @@ func writeErr(w http.ResponseWriter, err error) bool {
 	case errors.Is(err, ErrBusy):
 		w.Header().Set("Retry-After", "10")
 		http.Error(w, err.Error(), http.StatusServiceUnavailable)
+	case errors.As(err, &unplannable):
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusUnprocessableEntity)
+		_ = json.NewEncoder(w).Encode(struct {
+			Error    string         `json:"error"`
+			Problems []StackProblem `json:"problems,omitempty"`
+		}{unplannable.Reason, unplannable.Problems})
+	case errors.As(err, &invalid):
+		http.Error(w, err.Error(), http.StatusUnprocessableEntity)
+	case errors.As(err, &fleetErr):
+		http.Error(w, "the fleet repository doesn't validate: "+fleetErr.Reason, http.StatusUnprocessableEntity)
 	default:
+		// I/O, decrypting, git: details with paths, for the server's log only.
 		logf("api: %v", err)
 		http.Error(w, "the stack cannot be read; see the server log", http.StatusInternalServerError)
 	}

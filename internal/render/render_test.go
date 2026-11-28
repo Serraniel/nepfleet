@@ -3,6 +3,7 @@
 package render
 
 import (
+	"errors"
 	"fmt"
 	"golang.org/x/crypto/bcrypt"
 	"os"
@@ -196,6 +197,12 @@ func TestRenderRefs(t *testing.T) {
 	}
 	if _, err := Render(Input{Fleet: f, Stack: s, Template: tpl}); err == nil || !strings.Contains(err.Error(), "not resolved") {
 		t.Errorf("unresolved: %v", err)
+	}
+	// An input error may go to a client: it never quotes a secret it came from.
+	_, err = Render(Input{Fleet: f, Stack: s, Template: tpl, Refs: map[string]string{"DOMAIN": "s3cret value", "ADMIN_TOKEN": "x"}, RefSecret: map[string]bool{"DOMAIN": true}})
+	var inputErr *InputError
+	if !errors.As(err, &inputErr) || strings.Contains(err.Error(), "s3cret") || !strings.Contains(err.Error(), "DOMAIN") {
+		t.Errorf("secret in an input error: %v", err)
 	}
 }
 

@@ -15,7 +15,8 @@ The server describes itself in [OpenAPI 3.1](../internal/api/openapi.yaml) at `G
 | `GET /healthz` | none | `204` |
 | `GET /api/v1/info` | none | name, version, API version |
 | `GET /api/v1/openapi.yaml` | none | the OpenAPI document |
-| `GET /api/v1/stacks` | read | the stacks the token covers, each with `state` (`running`, `unhealthy`, `partial` or `stopped`) when it runs on this host in compose mode |
+| `GET /api/v1/stacks` | read | the stacks the token covers, each with `state` (`running`, `unhealthy`, `partial` or `stopped`) when it runs on this host in compose mode, and `problems` when something keeps it from being planned or updated (see below) |
+| `GET /api/v1/stacks/{name}` | read | one stack, as the list has it |
 | `GET /api/v1/templates` | read | per template source of the fleet: its commit and its catalogue (the `index.json` format); templates that don't validate are listed as `invalid` and not offered; `installed` names the templates that stacks on the server's host use, so a form can say what a template needs that isn't there (Caddy for a domain, Uptime Kuma for monitors) |
 | `GET /api/v1/stacks/{name}/plan` | read | what `apply` would change (the `nepfleet plan --json` format) and its `id`; secrets are masked; `?updateLock=true` plans taking updates |
 | `GET /api/v1/stacks/{name}/updates` | read | what the registries have for the stack's images, as `nepfleet updates --json`: newer tags in and beyond each track, and tags rebuilt since `lock.yaml` pinned them; it asks the registries, so it takes a while |
@@ -76,7 +77,20 @@ The server describes itself in [OpenAPI 3.1](../internal/api/openapi.yaml) at `G
 - **Stacks a token doesn't cover:** a token limited to stacks gets `404` for the others, the same as for a stack that doesn't exist.
 - **Fresh reads:** every request reads the fleet repository again, so edits and pulls show up without a restart.
 - **One operation at a time:** plans fetch template sources and render, so they run one after another.
-- **Errors:** a stack that can't be read gets `500` with a generic message. The details (paths, git output) only go to the server's log.
+- **Errors:** a stack that can't be read gets `500` with a generic message. The details (paths, git output) only go to the server's log. A stack its owner has to fix (a required input without a value, a template it can't use) gets `422` with the reason; see [stack problems](#stack-problems). So does a fleet repository that doesn't validate, such as a stack.yaml with a mistake, when listing stacks.
+
+## Stack problems
+
+A stack's `problems` say what a person has to fix: `[{kind, message, inputs}]`.
+
+- **`missing-input`:** required inputs of its template have no value, often after a newer template version asks for one. `inputs` names them: `[{name, title}]`. Set them with `PUT /api/v1/stacks/{name}/inputs`.
+- **`template`:** the template can't be used, for example it doesn't validate or it needs a newer NepFleet.
+- **`plan`:** any other reason the stack can't be planned. Values that don't fit their inputs are named; for internal errors (reading files, decrypting) the message says to look at the server's log.
+- **`update-blocked`:** a template update or a plan waits for a decision, such as a new major version with a migration, or destructive changes on an `apply: auto` stack.
+
+When a plan, an apply, the rendered files, the updates or a stack's SBOM fail for such a reason, the answer is `422` with `{"error": "sure: ADMIN_EMAIL is required", "problems": [...]}`, not the generic `500`. Messages never hold secret values or paths outside the fleet repository.
+
+Listing stacks plans nothing. The problems come from the plans the server makes anyway: the reconcile round (`apply: auto` stacks are planned; for the others, the template and its inputs are checked) and plans through the API. Once a stack's files change, its problems are dropped until the next plan looks again. A restart forgets them until the first round, a minute after start.
 
 ## Signing in
 

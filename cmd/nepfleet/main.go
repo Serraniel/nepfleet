@@ -415,9 +415,14 @@ func serve(args []string, stderr io.Writer) error {
 			}
 			defer apiMu.Unlock()
 			return withStack(c, stack, func(e *env, s *fleet.Stack) (any, error) {
+				files := stackFingerprint(s.Dir)
 				p, err := e.prepareAPI(ctx, s, updateLock)
+				// A plan with image updates can fail at a registry: not the stack's problem.
+				if !updateLock && ctx.Err() == nil {
+					stackProblems.setPlan(s.Dir, files, planProblems(e, s, err))
+				}
 				if err != nil {
-					return nil, err
+					return nil, unplannable(e, s, err)
 				}
 				return apiPlanOf(p.plan)
 			})
@@ -596,7 +601,8 @@ func serve(args []string, stderr io.Writer) error {
 			defer apiMu.Unlock()
 			u, err := withStack(c, stack, func(e *env, s *fleet.Stack) (any, error) {
 				e.resolverOnce()
-				return e.stackUpdates(ctx, s)
+				ups, err := e.stackUpdates(ctx, s)
+				return ups, unplannable(e, s, err)
 			})
 			if err != nil {
 				return nil, err
@@ -777,7 +783,7 @@ func startApply(ctx context.Context, c common, stack, planID string, confirm, up
 	if _, err := withStack(c, stack, func(e *env, s *fleet.Stack) (any, error) {
 		p, err := e.prepareAPI(ctx, s, updateLock)
 		if err != nil {
-			return nil, err
+			return nil, unplannable(e, s, err)
 		}
 		return nil, checkReviewed(p.plan, planID, confirm)
 	}); err != nil {
@@ -964,11 +970,11 @@ func serveTLS(cert, key, domain, stateDir string) (*tls.Config, error) {
 func stackInfos(dir, host string, states map[string]string) ([]api.StackInfo, error) {
 	f, err := fleet.Load(dir)
 	if err != nil {
-		return nil, err
+		return nil, fleetErr(dir, err)
 	}
 	all, err := f.Stacks()
 	if err != nil {
-		return nil, err
+		return nil, fleetErr(dir, err)
 	}
 	out := make([]api.StackInfo, 0, len(all))
 	for _, s := range all {
@@ -982,6 +988,7 @@ func stackInfos(dir, host string, states map[string]string) ([]api.StackInfo, er
 		if s.Spec.Mode != "swarm" && (s.Spec.Target == host || s.Spec.Target == "local") {
 			si.State = states[s.Metadata.Name]
 		}
+		si.Problems = stackProblems.get(s.Dir, stackFingerprint(s.Dir))
 		out = append(out, si)
 	}
 	return out, nil
