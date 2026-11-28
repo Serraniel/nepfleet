@@ -41,7 +41,7 @@ type LockedKeyError struct {
 	Keys   []string
 }
 
-// Is: a locked key is a refused login too.
+// Is makes a locked key a refused login too (ErrLoginRefused).
 func (e *LockedKeyError) Is(target error) bool { return target == ErrLoginRefused }
 
 func (e *LockedKeyError) Error() string {

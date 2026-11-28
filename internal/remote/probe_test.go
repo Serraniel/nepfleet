@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
@@ -162,7 +163,7 @@ func TestSSHErrorCutBeforeLogin(t *testing.T) {
 // With a control directory, commands share one connection per machine.
 func TestSSHArgsShareConnection(t *testing.T) {
 	joined := strings.Join(SSH{ControlDir: "/state/mux"}.Args(Target{Host: "nas"}), " ")
-	for _, want := range []string{"ControlMaster=auto", "ControlPath=/state/mux/%C", "ControlPersist=60"} {
+	for _, want := range []string{"ControlMaster=auto", "ControlPath=" + filepath.Join("/state/mux", "%C"), "ControlPersist=60"} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("missing %q in %s", want, joined)
 		}

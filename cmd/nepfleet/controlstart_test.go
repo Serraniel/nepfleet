@@ -71,8 +71,8 @@ func freeAddr(t *testing.T) string {
 
 // probe calls the daemon on its socket and dials its port until stop, and
 // counts what failed: a handover must not refuse anyone.
-func probe(ctx context.Context, addr string, stop <-chan struct{}) (calls, failed *atomic.Int32, done func()) {
-	calls, failed = new(atomic.Int32), new(atomic.Int32)
+func probe(ctx context.Context, addr string, stop <-chan struct{}) (calls *atomic.Int32, failed *probeFailures, done func()) {
+	calls, failed = new(atomic.Int32), new(probeFailures)
 	var wg sync.WaitGroup
 	wg.Go(func() {
 		for {
@@ -82,11 +82,11 @@ func probe(ctx context.Context, addr string, stop <-chan struct{}) (calls, faile
 			default:
 			}
 			calls.Add(1)
-			if controlCall(ctx, http.MethodGet, "/v1/info", nil, nil) != nil {
-				failed.Add(1)
+			if err := controlCall(ctx, http.MethodGet, "/v1/info", nil, nil); err != nil {
+				failed.add("socket", err)
 			}
 			if c, err := net.DialTimeout("tcp", addr, time.Second); err != nil {
-				failed.Add(1)
+				failed.add("port", err)
 			} else {
 				_ = c.Close()
 			}
@@ -94,6 +94,29 @@ func probe(ctx context.Context, addr string, stop <-chan struct{}) (calls, faile
 		}
 	})
 	return calls, failed, wg.Wait
+}
+
+// probeFailures counts what failed, and says what the first failure was.
+type probeFailures struct {
+	mu    sync.Mutex
+	n     int32
+	first string
+}
+
+func (p *probeFailures) add(what string, err error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.n == 0 {
+		p.first = fmt.Sprintf("%s at %s: %v", what, time.Now().Format("15:04:05.000"), err)
+	}
+	p.n++
+}
+
+// Load is how many failed, and the first.
+func (p *probeFailures) Load() (int32, string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.n, p.first
 }
 
 // Commands started at once (the app runs several) share one daemon.
@@ -185,8 +208,8 @@ func TestRestartWhileStarting(t *testing.T) {
 	if now.PID != old.PID || !now.Started.After(old.Started) {
 		t.Errorf("not restarted in place: %+v, before %+v", now, old)
 	}
-	if n := failed.Load(); n > 0 {
-		t.Errorf("%d of %d calls failed during the restart", n, calls.Load())
+	if n, first := failed.Load(); n > 0 {
+		t.Errorf("%d of %d calls failed during the restart, first %s\n%s", n, calls.Load(), first, controlLog(t, dir))
 	}
 	log := controlLog(t, dir)
 	if n := strings.Count(log, "nepfleet control listening"); n != 1 {
@@ -309,8 +332,8 @@ func TestUpdateRestartsInPlace(t *testing.T) {
 	if now.Version != "0.2.0" || now.PID != old.PID {
 		t.Fatalf("not updated in place: %+v, before %+v\n%s", now, old, controlLog(t, dir))
 	}
-	if n := failed.Load(); n > 0 {
-		t.Errorf("%d of %d calls failed during the update", n, calls.Load())
+	if n, first := failed.Load(); n > 0 {
+		t.Errorf("%d of %d calls failed during the update, first %s\n%s", n, calls.Load(), first, controlLog(t, dir))
 	}
 	list := exec.Command("ssh-add", "-l")
 	list.Env = append(os.Environ(), agent)

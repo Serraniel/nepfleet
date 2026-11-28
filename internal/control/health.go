@@ -21,8 +21,8 @@ import (
 const (
 	defaultLockedRetry = 15 * time.Minute
 	defaultPenaltyWait = 10 * time.Minute
-	recheckMin         = time.Minute
-	recheckMax         = 30 * time.Minute
+	recheckFirst       = time.Minute
+	recheckLongest     = 30 * time.Minute
 )
 
 // remoteHealth is what the daemon remembers about reaching one machine.
@@ -135,7 +135,7 @@ func (s *Server) check(ctx context.Context, name string) (Remote, error) {
 		}
 		s.remotes[i].Error = msg
 		if wait == 0 {
-			h.recheckWait = min(max(2*h.recheckWait, recheckMin), recheckMax)
+			h.recheckWait = min(max(2*h.recheckWait, recheckFirst), recheckLongest)
 			wait = h.recheckWait
 		}
 		h.recheckAt = now.Add(wait)
@@ -209,6 +209,6 @@ func (s *Server) retryLocked() {
 	}
 }
 
-// AgentKeysChanged: the SSH agent's keys changed (added with ssh-add, say),
-// so logins refused for a locked key may work now.
+// AgentKeysChanged tells that the SSH agent's keys changed (added with
+// ssh-add, say), so logins refused for a locked key may work now.
 func (s *Server) AgentKeysChanged() { s.retryLocked() }
