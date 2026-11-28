@@ -35,8 +35,11 @@ type Remote struct {
 	Report  *remote.Report `json:"report,omitempty"`
 	// Next is what fits this machine, from the last probe.
 	Next string `json:"next,omitempty"`
-	// Error is why the last probe failed; Report stays from the one before.
+	// Error is why the last probe failed (at Checked); Report stays from the
+	// one before. It isn't shown once a later SSH login worked (Contact).
 	Error string `json:"error,omitempty"`
+	// Contact is the last working SSH login: a check, a token, the tunnel.
+	Contact time.Time `json:"contact,omitzero"`
 	// LockedKeys are keys with a passphrase that the last check or the tunnel
 	// needed: unlocking them (POST /v1/keys/unlock) is the way in.
 	LockedKeys []string `json:"lockedKeys,omitempty"`
@@ -86,10 +89,15 @@ type Server struct {
 	HostUpdates func(context.Context, remote.Target) (*remote.HostUpdates, error)
 	// RetryAfter and PollEvery tune the tunnels; tests shorten them.
 	RetryAfter, PollEvery time.Duration
+	// LockedRetry (after a refused login), PenaltyWait (while the server cuts
+	// this computer off) and RecheckEvery (how often failed checks are looked
+	// at) tune the waits in health.go; tests shorten them.
+	LockedRetry, PenaltyWait, RecheckEvery time.Duration
 
 	mu      sync.Mutex
 	remotes []Remote
 	tunnels map[string]*tunnel
+	health  map[string]*remoteHealth
 	started time.Time
 
 	feedOnce  sync.Once
@@ -244,7 +252,7 @@ func (s *Server) add(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := time.Now().UTC()
-	rem := Remote{Name: req.Name, Address: t.String(), Added: now, Checked: now, Report: rep, Next: rep.Next()}
+	rem := Remote{Name: req.Name, Address: t.String(), Added: now, Checked: now, Contact: now, Report: rep, Next: rep.Next()}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.index(req.Name) >= 0 {
@@ -260,42 +268,15 @@ func (s *Server) add(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) refresh(w http.ResponseWriter, r *http.Request) {
-	name := r.PathValue("name")
-	s.mu.Lock()
-	i := s.index(name)
-	var address string
-	if i >= 0 {
-		address = s.remotes[i].Address
-	}
-	s.mu.Unlock()
-	if i < 0 {
+	rem, err := s.check(r.Context(), r.PathValue("name"))
+	switch {
+	case errors.Is(err, errNoRemote):
 		fail(w, http.StatusNotFound, "no such remote")
-		return
-	}
-	t, err := remote.ParseTarget(address)
-	if err != nil {
+	case err != nil:
 		fail(w, http.StatusInternalServerError, err.Error())
-		return
+	default:
+		writeJSON(w, http.StatusOK, rem)
 	}
-	rep, perr := s.Probe(r.Context(), t)
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if i = s.index(name); i < 0 {
-		fail(w, http.StatusNotFound, "no such remote")
-		return
-	}
-	s.remotes[i].Checked = time.Now().UTC()
-	s.remotes[i].LockedKeys = lockedKeys(perr)
-	if perr != nil {
-		s.remotes[i].Error = perr.Error()
-	} else {
-		s.remotes[i].Report, s.remotes[i].Next, s.remotes[i].Error = rep, rep.Next(), ""
-	}
-	if err := s.save(); err != nil {
-		fail(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	writeJSON(w, http.StatusOK, s.viewLocked(s.remotes[i]))
 }
 
 func writeJSON(w http.ResponseWriter, code int, v any) {
@@ -439,6 +420,9 @@ func (s *Server) Serve(ctx context.Context, l net.Listener) error {
 	defer s.stopHTTP()
 	s.startSaved()
 	defer s.stopAll()
+	rctx, stopRechecks := context.WithCancel(ctx)
+	defer stopRechecks()
+	go s.recheckLoop(rctx)
 	select {
 	case err := <-errc:
 		return err

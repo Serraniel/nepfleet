@@ -41,6 +41,9 @@ type LockedKeyError struct {
 	Keys   []string
 }
 
+// Is: a locked key is a refused login too.
+func (e *LockedKeyError) Is(target error) bool { return target == ErrLoginRefused }
+
 func (e *LockedKeyError) Error() string {
 	return fmt.Sprintf("%s: SSH refused the login, and your key %s has a passphrase. Unlock it for NepFleet: the app asks for it, and on the command line run nepfleet key unlock", e.Target, strings.Join(e.Keys, ", "))
 }
@@ -179,6 +182,9 @@ func Encrypted(ctx context.Context, path string) bool {
 	return err != nil && strings.Contains(strings.ToLower(stderr.String()), "passphrase")
 }
 
+// AgentKeys lists the fingerprints the agent on SSH_AUTH_SOCK holds.
+func AgentKeys(ctx context.Context) []string { return inAgent(ctx) }
+
 // inAgent lists the fingerprints the agent holds.
 func inAgent(ctx context.Context) []string {
 	out, _ := exec.CommandContext(ctx, "ssh-add", "-l").Output()
@@ -244,7 +250,9 @@ func (s SSH) acceptedKeys(ctx context.Context, t Target) []string {
 	defer cancel()
 	args := s.Args(t)
 	// The command at the end (sh -s) goes: nothing runs, only the login is tried.
-	args = append([]string{"-v"}, args[:len(args)-2]...)
+	// Its own connection, not a shared one: the login is what it looks at (ssh
+	// takes the first value of an option).
+	args = append([]string{"-v", "-o", "ControlPath=none"}, args[:len(args)-2]...)
 	args = append(args, "true")
 	cmd := exec.CommandContext(ctx, "ssh", args...) //nolint:gosec // names checked in ParseTarget, after "--"
 	cmd.Stdin = nil

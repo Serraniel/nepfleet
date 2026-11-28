@@ -11,6 +11,7 @@ import (
 	"io"
 	"net/url"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -76,6 +77,11 @@ func (t Target) String() string {
 type SSH struct {
 	// ConfigFile, if set, replaces ~/.ssh/config.
 	ConfigFile string
+	// ControlDir, if set (a private directory), lets the commands Run sends
+	// share one SSH connection per machine (ControlMaster), kept a minute
+	// after the last: checks, doctor, host updates and tokens then log in
+	// once instead of each time, which servers count (PerSourcePenalties).
+	ControlDir string
 }
 
 // Args is ssh's command line. BatchMode: never prompt, as a daemon has nobody
@@ -83,6 +89,10 @@ type SSH struct {
 // is what would let someone in the middle in.
 func (s SSH) Args(t Target) []string {
 	args := []string{"-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", "ConnectTimeout=10"}
+	if s.ControlDir != "" {
+		// %C: a hash of host, port and user, short enough for a socket path.
+		args = append(args, "-o", "ControlMaster=auto", "-o", "ControlPath="+filepath.Join(s.ControlDir, "%C"), "-o", "ControlPersist=60")
+	}
 	if s.ConfigFile != "" {
 		args = append(args, "-F", s.ConfigFile)
 	}
@@ -133,6 +143,30 @@ func (s SSH) loginError(ctx context.Context, t Target, stderr string, err error)
 	return sshError(t, stderr, err)
 }
 
+// ErrLoginRefused is in errors for a login SSH refused (no key accepted, or a
+// locked one). Each one counts against this computer on the server
+// (PerSourcePenalties, fail2ban), so callers don't repeat it quickly.
+var ErrLoginRefused = errors.New("SSH refused the login")
+
+// ErrCutBeforeLogin is in errors for a connection the server ended during
+// the key exchange, before any login: what sshd does for a while to an
+// address that failed logins (PerSourcePenalties), or when it is overloaded.
+var ErrCutBeforeLogin = errors.New("the server ended the connection before the login")
+
+// kinded is an error with a message of its own that is also one of the kinds
+// above.
+type kinded struct {
+	msg  string
+	kind error
+}
+
+func (e *kinded) Error() string { return e.msg }
+func (e *kinded) Unwrap() error { return e.kind }
+
+// cutRe matches what ssh says when the server ends the connection before the
+// login: during the key exchange, or right after connecting.
+var cutRe = regexp.MustCompile(`kex_exchange_identification|(?m)^Connection closed by \S+ port \d+\s*$`)
+
 func sshError(t Target, stderr string, err error) error {
 	switch {
 	case strings.Contains(stderr, "Host key verification failed"), strings.Contains(stderr, "No ED25519 host key"), strings.Contains(stderr, "host key is not known"):
@@ -143,7 +177,9 @@ func sshError(t Target, stderr string, err error) error {
 		if t.User != "" {
 			who = t.User
 		}
-		return fmt.Errorf("%s: SSH refused the login: none of your keys was accepted. Check that your public key is in ~/.ssh/authorized_keys of %s there. NepFleet uses keys only, never a password", t, who)
+		return &kinded{fmt.Sprintf("%s: SSH refused the login: none of your keys was accepted. Check that your public key is in ~/.ssh/authorized_keys of %s there. NepFleet uses keys only, never a password", t, who), ErrLoginRefused}
+	case cutRe.MatchString(stderr):
+		return &kinded{fmt.Sprintf("%s: %s", t, stderr), ErrCutBeforeLogin}
 	case stderr != "":
 		return fmt.Errorf("%s: %s", t, stderr)
 	}

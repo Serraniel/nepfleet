@@ -18,6 +18,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -105,13 +106,19 @@ func cmdControl(args []string, stdout, stderr io.Writer) error {
 	}
 	defer func() { _ = lock.Close() }()
 	defer func() { _ = l.Close() }()
-	s := &control.Server{Dir: controlDir(), Version: version, Commit: commit, Connector: remote.SSH{ConfigFile: os.Getenv("NEPFLEET_SSH_CONFIG")}, Probe: func(ctx context.Context, t remote.Target) (*remote.Report, error) {
+	// Checks, doctor, host updates, tokens and setups share one SSH connection
+	// per machine: one login instead of many, which servers count.
+	ssh := remote.SSH{ConfigFile: os.Getenv("NEPFLEET_SSH_CONFIG")}
+	// (Windows' OpenSSH has no ControlMaster.)
+	if mux := filepath.Join(controlDir(), "ssh"); runtime.GOOS != "windows" && os.MkdirAll(mux, 0o700) == nil {
+		ssh.ControlDir = mux
+	}
+	s := &control.Server{Dir: controlDir(), Version: version, Commit: commit, Connector: ssh, Probe: func(ctx context.Context, t remote.Target) (*remote.Report, error) {
 		ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 		defer cancel()
-		return remote.Probe(ctx, remote.SSH{ConfigFile: os.Getenv("NEPFLEET_SSH_CONFIG")}.Run, t)
+		return remote.Probe(ctx, ssh.Run, t)
 	}}
 	// Setting remotes up from clients: what host bootstrap and host install do.
-	ssh := remote.SSH{ConfigFile: os.Getenv("NEPFLEET_SSH_CONFIG")}
 	s.Setup.Run, s.Setup.Ingress = ssh.Run, "nepfleet_ingress"
 	// Installs and updates write the image pinned to a digest signed by
 	// NepFleet's release workflow, checked when they're planned.
@@ -187,9 +194,21 @@ func cmdControl(args []string, stdout, stderr io.Writer) error {
 		return err
 	}}
 	// Also when nothing asks: a dead agent shows as locked keys soon after.
+	// And keys added to the agent (ssh-add) bring back what waits for one,
+	// instead of it trying its login again and again.
+	agentKeys := func() string {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		return strings.Join(remote.AgentKeys(ctx), " ")
+	}
 	go func() {
+		keys := agentKeys()
 		for range time.Tick(5 * time.Second) {
 			_ = ensureAgent()
+			if now := agentKeys(); now != keys {
+				keys = now
+				s.AgentKeysChanged()
+			}
 		}
 	}()
 	// Serve ends on a signal, POST /v1/stop, or a handover; a failed handover
