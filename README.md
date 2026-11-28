@@ -55,6 +55,7 @@ Or run it as a container: `ghcr.io/serraniel/nepfleet:latest` (`:edge` for the n
 - [Host updates](docs/host-updates.md)
 - [Trusted TLS on a home network](docs/home-tls.md)
 - [Backups and restore](docs/backups.md)
+- [Removing a stack](docs/removing.md): containers, data on request, DNS records, tokens
 - [Notifications](docs/notifications.md): Discord, Slack, Telegram, ntfy, webhooks …
 - [Mail](docs/mail.md): one SMTP server for every stack
 - [Maintenance windows](docs/maintenance.md): Uptime Kuma during applies

@@ -27,7 +27,7 @@ var (
 type Job struct {
 	ID       string    `json:"id"`
 	Stack    string    `json:"stack"`
-	Kind     string    `json:"kind"`  // apply, rollback, restore, updates (no stack: the fleet)
+	Kind     string    `json:"kind"`  // apply, rollback, restore, remove, updates (no stack: the fleet)
 	State    string    `json:"state"` // running, succeeded, failed
 	Started  time.Time `json:"started"`
 	Finished time.Time `json:"finished,omitzero"`
@@ -37,6 +37,9 @@ type Job struct {
 	// Progress is the step a running job is in, from its log (apply, restore,
 	// updates).
 	Progress *Progress `json:"progress,omitempty"`
+	// Result is what a finished job reports beyond its log (remove: a
+	// RemovalReport), also when it failed partway.
+	Result any `json:"result,omitempty"`
 }
 
 // Progress is step of steps of a job, and what that step does. Steps is
@@ -110,6 +113,11 @@ func newJobs() *jobs { return &jobs{byID: map[string]*jobEntry{}} }
 
 // start runs fn in the background as a new job.
 func (j *jobs) start(kind, stack, by string, fn func(log *jobLog) error) Job {
+	return j.startWithResult(kind, stack, by, func(l *jobLog) (any, error) { return nil, fn(l) })
+}
+
+// startWithResult runs fn as a new job whose result goes into Job.Result.
+func (j *jobs) startWithResult(kind, stack, by string, fn func(log *jobLog) (any, error)) Job {
 	id := make([]byte, 8)
 	_, _ = rand.Read(id)
 	e := &jobEntry{log: &jobLog{}, job: Job{ID: hex.EncodeToString(id), Stack: stack, Kind: kind, State: "running", Started: time.Now().UTC(), By: by}}
@@ -122,6 +130,7 @@ func (j *jobs) start(kind, stack, by string, fn func(log *jobLog) error) Job {
 	}
 	j.mu.Unlock()
 	go func() {
+		var result any
 		err := func() (err error) {
 			// A bug in a job must not take the server down mid-deploy.
 			defer func() {
@@ -130,11 +139,13 @@ func (j *jobs) start(kind, stack, by string, fn func(log *jobLog) error) Job {
 					logf("api: job %s crashed: %v\n%s", e.job.ID, r, debug.Stack())
 				}
 			}()
-			return fn(e.log)
+			result, err = fn(e.log)
+			return err
 		}()
 		e.mu.Lock()
 		defer e.mu.Unlock()
 		e.job.Finished = time.Now().UTC()
+		e.job.Result = result
 		if err != nil {
 			e.job.State, e.job.Error = "failed", err.Error()
 		} else {

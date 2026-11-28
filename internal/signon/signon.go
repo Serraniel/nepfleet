@@ -55,6 +55,10 @@ type Provider interface {
 	// Ensure creates or updates the client. Settings made in the provider
 	// beyond the callbacks (groups, consent, logos) are kept.
 	Ensure(ctx context.Context, c Client) error
+	// Remove deletes the client when it is the one NepFleet made (its
+	// description is c.Description) and reports whether it did; a client
+	// that is gone already, or that someone else made, stays as it is.
+	Remove(ctx context.Context, c Client) (bool, error)
 }
 
 // sameURLs compares lists of URLs as sets; nil and empty are the same.
