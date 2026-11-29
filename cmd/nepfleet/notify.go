@@ -108,7 +108,7 @@ func eventStore(stateDir string) *events.Store {
 func (e *env) emit(n *notify.Notifier, stdout io.Writer, ev notify.Event) {
 	ev.Host = e.host
 	// Always recorded: clients catch up from here, whatever channels exist.
-	if _, err := eventStore(e.stateDir).Add(events.Event{Name: ev.Name, Severity: ev.Severity, Stack: ev.Stack, Host: ev.Host, Title: ev.Title, Message: ev.Message}); err != nil {
+	if _, err := eventStore(e.stateDir).Add(events.Event{Name: ev.Name, Severity: ev.Severity, Stack: ev.Stack, Host: ev.Host, Subject: ev.Subject, Title: ev.Title, Message: ev.Message}); err != nil {
 		fmt.Fprintf(stdout, "%s: ⚠ recording the event: %v\n", ev.Stack, err)
 	}
 	if n == nil {

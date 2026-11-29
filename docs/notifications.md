@@ -49,6 +49,7 @@ Each channel's last send attempt is kept in `<state>/notify/deliveries.json`: wh
 | `host.unreachable` / `node.drained` | error / info |
 | `container.crashed` / `container.crash_loop` (3 crashes in 10 minutes) | warning / error |
 | `container.oom` / `container.unhealthy` | error / warning |
+| `container.recovered` (ran 10 minutes after a crash, crash loop or OOM kill) / `container.healthy` (passes its health check after `container.unhealthy`) | info |
 | `security.login_failed_repeatedly` / `security.token_created` | warning / info |
 | `egress.denied` (`watch`: a stack in egress mode enforce was refused connections) | warning |
 | `alert.<source>` (from another tool, e.g. Dozzle) | warning |
@@ -64,7 +65,7 @@ A `generic` webhook with `format: json` receives the event as JSON. Add `signing
       ci: { urlSecret: CI_HOOK_URL, format: json, signingSecret: CI_HOOK_KEY }   # both keys in fleet.secret.yaml
 ```
 
-The request is a `POST` with the body `{"event", "severity", "stack", "host", "title", "message", "time"}` and these headers:
+The request is a `POST` with the body `{"event", "severity", "stack", "host", "subject", "title", "message", "url", "time"}` (`stack`, `host`, `subject` and `url` only when set) and these headers:
 
 - `X-NepFleet-Event`: the event name.
 - `X-NepFleet-Timestamp`: Unix seconds.
@@ -106,6 +107,9 @@ Every event is also recorded on the host, in `<state>/events/events.jsonl`, whet
 
 - **Not crashes:** stops that were asked for, by `docker stop`, an apply or a restart (a kill event first, or exit codes 0 and 143).
 - **No floods:** each kind of problem is sent at most once per container per 30 minutes.
+- **Recoveries:** a reported problem gets a matching `info` event when it is over. `container.healthy` follows `container.unhealthy` when the health check passes again. `container.recovered` follows `container.crashed`, `container.crash_loop` or `container.oom` once the container has kept running for 10 minutes. A crash in those 10 minutes starts the wait again.
+- **Only after a reported problem:** a container that starts healthy sends nothing. A problem the 30-minute limit held back gets no recovery either. The limit never holds back a recovery.
+- **Pairing:** container events carry `subject`, the container's name. A recovery has the same `stack`, `host` and `subject` as its problem, so clients pair them by those and the event names. Titles differ: `web-1 is unhealthy`, then `web-1 is healthy again`.
 - **How to run it:** as a service next to Docker, for example a systemd unit or the NepFleet container. Run it on every host whose containers you want watched.
 
 - **Refused connections:** every 10 minutes, `watch` also reads the logs of stacks in egress mode `enforce`, and reports what they were refused, by name where it saw the lookup (`egress.denied`). The title is the same each time, so dedup holds back repeats until the window passes. `nepfleet egress suggest <stack>` lists everything.
