@@ -223,6 +223,8 @@ func cmdWatch(args []string, stdout, stderr io.Writer) error {
 	fmt.Fprintf(stderr, "watching containers on %s\n", e.host)
 	// Refused outbound connections of stacks in egress mode enforce.
 	go watchDenials(ctx, c, n, stdout)
+	// The fleet's other machines, Swarm nodes and this host's OS updates.
+	go watchHosts(ctx, c, n, stdout, stderr)
 	// Containers that crashed and have kept running since are recovered.
 	go func() {
 		tick := time.NewTicker(time.Minute)
