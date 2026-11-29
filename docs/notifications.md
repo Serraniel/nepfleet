@@ -15,7 +15,7 @@ spec:
         events: ["*"]
         minSeverity: warning
       - channels: [phone]
-        events: [apply.rolled_back, host.update_failed, host.unreachable]
+        events: [apply.rolled_back, container.crash_loop, container.oom]
       - channels: [ci]
         events: [apply.*]
         stacks: [forgejo, registry]
@@ -28,7 +28,7 @@ Channel URLs usually contain tokens. Store them in `fleet.secret.yaml`, which is
 - **`nepfleet notify test <channel>`** sends a test message.
 - **Errors never show a channel's URL,** and a failing channel never blocks an apply.
 
-Sent today: `apply.succeeded`, `apply.failed`, `apply.rolled_back`, `apply.pending`, `update.available` and `update.applied`, plus what `nepfleet watch` and `doctor --security --notify` report. The other events follow with their features.
+The [events table](#events) says which events are sent today. The others follow with their features.
 
 ## From the app
 
@@ -38,20 +38,24 @@ Each channel's last send attempt is kept in `<state>/notify/deliveries.json`: wh
 
 ## Events
 
-| Event | Severity |
-|---|---|
-| `apply.succeeded` / `apply.failed` / `apply.rolled_back` | info / error / warning |
-| `apply.pending` | warning |
-| `update.available` / `update.applied` | info |
-| `update.beyond_track` (a new major version, needs a template change) | info |
-| `backup.failed` / `restore.completed` | error / info |
-| `host.update_pending` / `host.update_failed` / `host.reboot_required` | info / error / warning |
-| `host.unreachable` / `node.drained` | error / info |
-| `container.crashed` / `container.crash_loop` (3 crashes in 10 minutes) | warning / error |
-| `container.oom` / `container.unhealthy` | error / warning |
-| `security.login_failed_repeatedly` / `security.token_created` | warning / info |
-| `egress.denied` (`watch`: a stack in egress mode enforce was refused connections) | warning |
-| `alert.<source>` (from another tool, e.g. Dozzle) | warning |
+| Event | Severity | Sent |
+|---|---|---|
+| `apply.succeeded` / `apply.failed` / `apply.rolled_back` | info / error / warning | yes |
+| `apply.pending` | warning | yes |
+| `update.available` / `update.applied` | info | yes |
+| `container.crashed` / `container.crash_loop` (3 crashes in 10 minutes) | warning / error | yes, by `watch` |
+| `container.oom` / `container.unhealthy` | error / warning | yes, by `watch` |
+| `container.recovered` (ran 10 minutes after a crash, crash loop or OOM kill) / `container.healthy` (passes its health check after `container.unhealthy`) | info | yes, by `watch` |
+| `egress.denied` (a stack in egress mode enforce was refused connections) | warning | yes, by `watch` |
+| `host.security_problem` | warning | yes, by `doctor --security --notify` |
+| `security.vulnerable_image` | warning | yes, by `sbom --advisories --notify` |
+| `key.backup` (the age key was downloaded through the API) | warning | yes |
+| `alert.<source>` (from another tool, e.g. Dozzle) | warning | yes |
+| `update.beyond_track` (a new major version, needs a template change) | info | not yet |
+| `backup.failed` / `restore.completed` | error / info | not yet |
+| `host.update_pending` / `host.update_failed` / `host.reboot_required` | info / error / warning | not yet |
+| `host.unreachable` / `host.reachable` / `node.drained` | error / info / info | not yet |
+| `security.login_failed_repeatedly` / `security.token_created` | warning / info | not yet |
 
 Discord, Slack, Teams, ntfy and Telegram receive the title and a colour or priority for the severity. The message ends with the stack and host. For applies, it also lists what changed (`changed compose.yaml, changed image nginx:1.29`, …). With `notifications.uiURL` set, for example `uiURL: https://nepfleet.example.org`, messages about a stack link to `<uiURL>/stacks/<name>`. Signed webhooks get the link as `url`.
 
@@ -64,7 +68,7 @@ A `generic` webhook with `format: json` receives the event as JSON. Add `signing
       ci: { urlSecret: CI_HOOK_URL, format: json, signingSecret: CI_HOOK_KEY }   # both keys in fleet.secret.yaml
 ```
 
-The request is a `POST` with the body `{"event", "severity", "stack", "host", "title", "message", "time"}` and these headers:
+The request is a `POST` with the body `{"event", "severity", "stack", "host", "subject", "title", "message", "url", "time"}` (`stack`, `host`, `subject` and `url` only when set) and these headers:
 
 - `X-NepFleet-Event`: the event name.
 - `X-NepFleet-Timestamp`: Unix seconds.
@@ -106,6 +110,9 @@ Every event is also recorded on the host, in `<state>/events/events.jsonl`, whet
 
 - **Not crashes:** stops that were asked for, by `docker stop`, an apply or a restart (a kill event first, or exit codes 0 and 143).
 - **No floods:** each kind of problem is sent at most once per container per 30 minutes.
+- **Recoveries:** a reported problem gets a matching `info` event when it is over. `container.healthy` follows `container.unhealthy` when the health check passes again. `container.recovered` follows `container.crashed`, `container.crash_loop` or `container.oom` once the container has kept running for 10 minutes. A crash in those 10 minutes starts the wait again.
+- **Only after a reported problem:** a container that starts healthy sends nothing. A problem the 30-minute limit held back gets no recovery either. The limit never holds back a recovery.
+- **Pairing:** container events carry `subject`, the container's name. A recovery has the same `stack`, `host` and `subject` as its problem, so clients pair them by those and the event names. Titles differ: `web-1 is unhealthy`, then `web-1 is healthy again`.
 - **How to run it:** as a service next to Docker, for example a systemd unit or the NepFleet container. Run it on every host whose containers you want watched.
 
 - **Refused connections:** every 10 minutes, `watch` also reads the logs of stacks in egress mode `enforce`, and reports what they were refused, by name where it saw the lookup (`egress.denied`). The title is the same each time, so dedup holds back repeats until the window passes. `nepfleet egress suggest <stack>` lists everything.

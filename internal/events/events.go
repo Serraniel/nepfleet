@@ -30,7 +30,10 @@ type Event struct {
 	Stack    string    `json:"stack,omitempty"`
 	Host     string    `json:"host,omitempty"`
 	// Fleet names the remote, in the local control daemon's merged feed.
-	Fleet   string `json:"fleet,omitempty"`
+	Fleet string `json:"fleet,omitempty"`
+	// Subject is what the event is about beyond stack and host: the container
+	// of container events. A recovery shares it with its problem.
+	Subject string `json:"subject,omitempty"`
 	Title   string `json:"title"`
 	Message string `json:"message,omitempty"`
 }

@@ -37,6 +37,10 @@ type Event struct {
 	Host     string
 	Title    string
 	Message  string
+	// Subject is what the event is about, when a stack and host don't say it:
+	// the container, for container events. A recovery has the same subject
+	// as the problem it ends, so clients can pair them.
+	Subject string
 	// URL links to the stack in the UI (empty: no link).
 	URL string
 }
