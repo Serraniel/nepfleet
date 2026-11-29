@@ -18,8 +18,18 @@ import (
 // anything else needs an entry in the feature tables of requires.go.
 var (
 	firstBuiltins = []string{"NEPFLEET_STACK", "NEPFLEET_INGRESS_NETWORK", "TZ", "NEPFLEET_AGE_RECIPIENTS", "NEPFLEET_NO_BACKUP_VOLUMES", "NEPFLEET_URL"}
-	firstKinds    = []string{"secret"}
-	firstFields   = []string{
+	// firstValues: per field of valueFields, the first release's values.
+	firstValues = map[string][]string{
+		"metadata.tier":               {"system", "app"},
+		"spec.images[].track":         {"patch", "minor", "major"},
+		"spec.inputs[].type":          {"string", "text", "secret", "hostname", "url", "email", "int", "bool", "enum", "path", "device", "gpu"},
+		"spec.inputs[].default (gpu)": {"none", "intel", "amd", "nvidia"},
+		"spec.generate[].kind":        {"secret"},
+		"spec.generate[].encoding":    {"", "base64url", "hex", "alnum"},
+		"spec.migrations[].backup":    {"required", "recommended", "none"},
+		"spec.migrations[].rollback":  {"restore", "revert"},
+	}
+	firstFields = []string{
 		"apiVersion", "kind", "metadata", "metadata.name", "metadata.title", "metadata.description", "metadata.tier",
 		"metadata.category", "metadata.homepage", "metadata.source", "metadata.icon",
 		"spec", "spec.version", "spec.compose", "spec.images", "spec.images[].name", "spec.images[].track",
@@ -46,14 +56,24 @@ var (
 		"spec.files[].keep":      "spec.files[].keep",
 		"spec.inputs[].helpFrom": "spec.inputs[].helpFrom",
 		"spec.inputs[].help":     "spec.inputs[].helpFrom",
-		"spec.generate[].from":   "generate kind " + KindBcrypt,
+		"spec.generate[].from":   "spec.generate[].kind " + KindBcrypt,
 		"spec.oidc":              "spec.oidc",
 		"spec.requires":          "spec.requires",
 	}
 )
 
-// yamlFields lists a type's template.yaml fields, as dotted paths.
+// yamlFields lists a type's template.yaml fields, as dotted paths, and the
+// schema tag of each.
 func yamlFields(t reflect.Type, prefix string) []string {
+	var out []string
+	for _, f := range taggedFields(t, prefix) {
+		out = append(out, f[0])
+	}
+	return out
+}
+
+// taggedFields is each field's path and schema tag.
+func taggedFields(t reflect.Type, prefix string) [][2]string {
 	for t.Kind() == reflect.Pointer || t.Kind() == reflect.Slice {
 		if t.Kind() == reflect.Slice {
 			prefix += "[]"
@@ -63,15 +83,15 @@ func yamlFields(t reflect.Type, prefix string) []string {
 	if t.Kind() != reflect.Struct {
 		return nil
 	}
-	var out []string
+	var out [][2]string
 	for f := range t.Fields() {
 		name, _, _ := strings.Cut(f.Tag.Get("yaml"), ",")
 		if name == "" || name == "-" {
 			continue
 		}
 		path := strings.TrimPrefix(prefix+"."+name, ".")
-		out = append(out, path)
-		out = append(out, yamlFields(f.Type, path)...)
+		out = append(out, [2]string{path, f.Tag.Get("schema")})
+		out = append(out, taggedFields(f.Type, path)...)
 	}
 	return out
 }
@@ -93,20 +113,37 @@ func TestFeatureTables(t *testing.T) {
 			t.Errorf("built-in %s has no release in builtinSince", b)
 		}
 	}
-	for _, k := range generateKinds {
-		if v, ok := generateSince[k]; ok {
-			since(k, v)
-		} else if !slices.Contains(firstKinds, k) {
-			t.Errorf("generate kind %s has no release in generateSince", k)
+	names := map[string]bool{}
+	fields := map[string]bool{}
+	for _, f := range valueFields {
+		fields[f.name] = true
+		first, ok := firstValues[f.name]
+		if !ok {
+			t.Errorf("%s: no first-release values in the test", f.name)
+		}
+		for _, v := range f.values {
+			if s, ok := valueSince[f.name][v]; ok {
+				since(f.name+" "+v, s)
+				names[f.name+" "+v] = true
+			} else if !slices.Contains(first, v) {
+				t.Errorf("%s %q came after the first release: add it to valueSince", f.name, v)
+			}
 		}
 	}
-	names := map[string]bool{}
+	for name := range valueSince {
+		if !fields[name] {
+			t.Errorf("valueSince %s is not in valueFields", name)
+		}
+	}
+	// Every field with a list of values is in valueFields.
+	for _, f := range taggedFields(reflect.TypeFor[Template](), "") {
+		if strings.Contains(f[1], "enum=") && !fields[f[0]] {
+			t.Errorf("field %s takes a list of values: add it to valueFields", f[0])
+		}
+	}
 	for _, f := range specFeatures {
 		since(f.name, f.since)
 		names[f.name] = true
-	}
-	for k := range generateSince {
-		names["generate kind "+k] = true
 	}
 	for _, f := range yamlFields(reflect.TypeFor[Template](), "") {
 		if feature, ok := laterFields[f]; ok {
@@ -148,11 +185,11 @@ func TestRequires(t *testing.T) {
 	}
 	tpl.Spec.Generate = append(tpl.Spec.Generate, Generate{Name: "ALERTS", Kind: KindNotifyToken})
 	v, why := tpl.MinNepFleet()
-	if v != "0.4.0" || !slices.Equal(why, []string{"generate kind notify-token", "${NEPFLEET_SMTP_HOST}", "${NEPFLEET_DOCKER_GID}"}) {
+	if v != "0.4.0" || !slices.Equal(why, []string{"spec.generate[].kind notify-token", "${NEPFLEET_SMTP_HOST}", "${NEPFLEET_DOCKER_GID}"}) {
 		t.Errorf("got %s %v", v, why)
 	}
 	err = tpl.Validate()
-	if err == nil || !strings.Contains(err.Error(), `spec.requires.nepfleet is missing: NepFleet 0.4.0 is the first release with generate kind notify-token, ${NEPFLEET_SMTP_HOST}, ${NEPFLEET_DOCKER_GID}; set it to ">=0.4.0"`) {
+	if err == nil || !strings.Contains(err.Error(), `spec.requires.nepfleet is missing: NepFleet 0.4.0 is the first release with spec.generate[].kind notify-token, ${NEPFLEET_SMTP_HOST}, ${NEPFLEET_DOCKER_GID}; set it to ">=0.4.0"`) {
 		t.Errorf("missing: %v", err)
 	}
 	for req, want := range map[string]string{
@@ -195,12 +232,18 @@ func TestNeedsNewer(t *testing.T) {
 		t.Errorf("new enough: %v", err)
 	}
 
-	// Without spec.requires, fields this release doesn't know.
+	// Without spec.requires, fields a release doesn't know: a newer one's.
 	replaceIn(t, path, "  requires:\n    nepfleet: \">=0.4.0\"\n", "  future: {x: 1}\n")
+	NepFleetVersion = "0.3.4"
 	_, err = Load(dir)
-	if !errors.As(err, &nn) || nn.Needs != "" || !strings.Contains(err.Error(), "demo 1.0.0 needs a newer NepFleet: this one (0.4.0) doesn't know line") ||
+	if !errors.As(err, &nn) || nn.Needs != "" || !strings.Contains(err.Error(), "demo 1.0.0 needs a newer NepFleet: this one (0.3.4) doesn't know line") ||
 		!strings.Contains(err.Error(), "field future") || strings.Contains(err.Error(), "not found in type") {
 		t.Errorf("unknown field: %v", err)
+	}
+	// To a build from main, the next release, they are typos.
+	NepFleetVersion = nepfleet.NextRelease()
+	if _, err = Load(dir); err == nil || errors.As(err, &nn) || !strings.Contains(err.Error(), "field future not found") {
+		t.Errorf("unknown field on main: %v", err)
 	}
 	// Anything else wrong is just that.
 	raw, _ := os.ReadFile(path)

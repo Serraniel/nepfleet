@@ -64,9 +64,49 @@ var (
 		OIDCClientSecret:             "0.4.0",
 		OIDCScopes:                   "0.4.0",
 	}
-	generateSince = map[string]string{
-		KindNotifyToken: "0.4.0",
-		KindBcrypt:      "0.4.0",
+	// valueSince: per field that takes one of a list of values, the values
+	// that came after the first release (valueFields lists the fields).
+	valueSince = map[string]map[string]string{
+		"spec.generate[].kind": {
+			KindNotifyToken: "0.4.0",
+			KindBcrypt:      "0.4.0",
+		},
+	}
+	// valueFields are the fields that take one of a list of values: the
+	// list, and the values a template uses.
+	valueFields = []struct {
+		name   string
+		values []string
+		used   func(*Template) []string
+	}{
+		{"metadata.tier", tiers, func(t *Template) []string { return []string{t.Metadata.Tier} }},
+		{"spec.images[].track", tracks, func(t *Template) []string {
+			return each(t.Spec.Images, func(i Image) string { return i.Track })
+		}},
+		{"spec.inputs[].type", inputTypes, func(t *Template) []string {
+			return each(t.Spec.Inputs, func(in Input) string { return in.Type })
+		}},
+		{"spec.inputs[].default (gpu)", gpuKinds, func(t *Template) []string {
+			var out []string
+			for _, in := range t.Spec.Inputs {
+				if in.Type == "gpu" && in.Default != "" {
+					out = append(out, in.Default)
+				}
+			}
+			return out
+		}},
+		{"spec.generate[].kind", generateKinds, func(t *Template) []string {
+			return each(t.Spec.Generate, func(g Generate) string { return g.Kind })
+		}},
+		{"spec.generate[].encoding", encodings, func(t *Template) []string {
+			return each(t.Spec.Generate, func(g Generate) string { return g.Encoding })
+		}},
+		{"spec.migrations[].backup", backups, func(t *Template) []string {
+			return each(t.Spec.Migrations, func(m Migration) string { return m.Backup })
+		}},
+		{"spec.migrations[].rollback", rollbacks, func(t *Template) []string {
+			return each(t.Spec.Migrations, func(m Migration) string { return m.Rollback })
+		}},
 	}
 	// specFeatures are the template.yaml features, each with how to tell a
 	// template uses it.
@@ -108,9 +148,11 @@ func (t *Template) MinNepFleet() (string, []string) {
 			need(f.since, f.name)
 		}
 	}
-	for _, g := range t.Spec.Generate {
-		if since, ok := generateSince[g.Kind]; ok {
-			need(since, "generate kind "+g.Kind)
+	for _, f := range valueFields {
+		for _, v := range f.used(t) {
+			if since, ok := valueSince[f.name][v]; ok {
+				need(since, f.name+" "+v)
+			}
 		}
 	}
 	for _, v := range t.usedVariables() {
@@ -119,6 +161,15 @@ func (t *Template) MinNepFleet() (string, []string) {
 		}
 	}
 	return oldest.String(), why
+}
+
+// each is one string of every item.
+func each[T any](items []T, f func(T) string) []string {
+	out := make([]string, 0, len(items))
+	for _, it := range items {
+		out = append(out, f(it))
+	}
+	return out
 }
 
 // varRef matches what Compose interpolates, as render reads it: ${NAME…}
@@ -224,6 +275,14 @@ func unknownFields(err error) string {
 	return strings.Join(out, ", ")
 }
 
+// olderRelease: v is a release before the next one, so newer releases may
+// exist.
+func olderRelease(v string) bool {
+	running, err := parseSemver(v)
+	next, nerr := parseSemver(nepfleet.NextRelease())
+	return err == nil && nerr == nil && running.compare(next) < 0
+}
+
 // onlyUnknownFields: a strict decode failed only for fields it doesn't know.
 func onlyUnknownFields(err error) bool {
 	var te *yaml.TypeError
@@ -268,7 +327,9 @@ func decodeRunnable(raw []byte, path string, t *Template) error {
 	dec.KnownFields(true)
 	if err := dec.Decode(t); err != nil {
 		err = fmt.Errorf("%s: %w", path, err)
-		if onlyUnknownFields(err) {
+		// Only a release has newer ones whose fields it may not know. To a
+		// build from main (the next release) they are typos: invalid.
+		if onlyUnknownFields(err) && olderRelease(NepFleetVersion) {
 			nn.Unknown = err
 			return nn
 		}

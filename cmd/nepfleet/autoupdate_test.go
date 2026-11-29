@@ -3,6 +3,8 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -50,6 +52,28 @@ func TestNotifiedOnce(t *testing.T) {
 		if err != nil || got != tc.want {
 			t.Errorf("%+v: %v %v", tc, got, err)
 		}
+	}
+	path := filepath.Join(dir, "updates", "notified.json")
+	if left, _ := filepath.Glob(filepath.Join(dir, "updates", ".notified-*")); len(left) > 0 {
+		t.Errorf("temporary files left: %v", left)
+	}
+
+	// A file that doesn't decode starts afresh.
+	if err := os.WriteFile(path, []byte(`{"a": "y"`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := notifiedOnce(dir, "a", "y"); err != nil || !got {
+		t.Errorf("corrupt file: %v %v", got, err)
+	}
+	// One that can't be read counts as said, not as new each round.
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := notifiedOnce(dir, "c", "z"); err == nil || got {
+		t.Errorf("unreadable file: %v %v", got, err)
 	}
 }
 

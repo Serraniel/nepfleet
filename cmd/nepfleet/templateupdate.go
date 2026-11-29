@@ -55,6 +55,16 @@ func (e *env) newerTemplate(s *fleet.Stack) (*templateUpdate, error) {
 	return &templateUpdate{from: ref.Version, to: tpl.Spec.Version, sameMajor: same}, nil
 }
 
+// ownTooNew is err's NeedsNewerError when it is about the stack's own
+// template, not one of another stack it takes values from.
+func ownTooNew(s *fleet.Stack, err error) *template.NeedsNewerError {
+	var nn *template.NeedsNewerError
+	if ref := s.Spec.Template; ref != nil && errors.As(err, &nn) && nn.Name == ref.Name {
+		return nn
+	}
+	return nil
+}
+
 // tooOldOnce says that this NepFleet is too old for a template version, once
 // per template version (and NepFleet version): not per stack that uses it,
 // nor per check, also across restarts. Stacks keep the version they have.

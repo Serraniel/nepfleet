@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"runtime/debug"
 	"strconv"
 )
 
@@ -25,11 +26,31 @@ var releaseRe = regexp.MustCompile(`^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$
 // the last one. release-please makes a release with new features a minor
 // (also below 1.0), so templates that need main's features ask for exactly
 // that version.
+//
+// A build without a version of its own (go install …@vX.Y.Z sets none) is
+// the release its module version names, when that is a release tag rather
+// than a pseudo-version of a commit.
 func Version(build string) string {
 	if m := releaseRe.FindStringSubmatch(build); m != nil {
 		return m[1] + "." + m[2] + "." + m[3]
 	}
+	if m := moduleRe.FindStringSubmatch(moduleVersion()); m != nil {
+		return m[1] + "." + m[2] + "." + m[3]
+	}
 	return NextRelease()
+}
+
+// moduleRe is a release tag as a module version.
+var moduleRe = regexp.MustCompile(`^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$`)
+
+// moduleVersion is the main module's version as the go command recorded it:
+// vX.Y.Z for go install …@vX.Y.Z, a pseudo-version for a commit, (devel) for
+// a build from a checkout.
+var moduleVersion = func() string {
+	if bi, ok := debug.ReadBuildInfo(); ok {
+		return bi.Main.Version
+	}
+	return ""
 }
 
 // NextRelease is the minor after the last release in the manifest.

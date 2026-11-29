@@ -103,13 +103,15 @@ An empty value for an `enum`, `bool`, `int`, `hostname`, `url`, `email` or `gpu`
 
 Templates and NepFleet are released separately, so a template source can be ahead of a NepFleet that doesn't update often. `spec.requires.nepfleet` names the oldest NepFleet release that runs the template, as `">=X.Y.Z"`.
 
-- **You don't work it out:** `template validate` knows which release brought each built-in, `generate` kind and `template.yaml` field. It fails when the template uses something newer than `requires.nepfleet` says, and tells you the value to set.
+- **You don't work it out:** `template validate` knows which release brought each built-in, `template.yaml` field and value of a field with a fixed list (`generate` kinds, input types, …). It fails when the template uses something newer than `requires.nepfleet` says, and tells you the value to set.
 - **Only when needed:** a template that uses nothing newer than 0.3 leaves it out, so older releases keep running it. 0.4.0 is the first release that reads `requires`; older ones refuse it as an unknown field. Validate asks for it only when the template needs 0.4.0 or newer anyway.
-- **Builds from main:** `edge` and other builds from `main` count as the next release (the minor after the last one), so templates can use what's on `main` before it's released.
-- **A NepFleet that is too old** doesn't offer the template (`GET /api/v1/templates` lists it under `needsNewer`), and stacks stay on the template version they have. Their image updates continue. It says so once per template version, as an `update.available` notification: "sure 0.2.1 needs NepFleet 0.4.0 or newer; this is 0.3.4. Update NepFleet to get it." The stack's problems show the same line, and so does a plan with `--update-lock` (`template stays at its pin: …`, `templateHeld` in JSON).
-- **Unknown fields:** a template without `requires` that has fields NepFleet doesn't know is treated the same, as one that needs a newer NepFleet. `template validate` shows them as the YAML error, as they may be a typo.
+- **Builds from main:** `edge` and other builds from `main` count as the next release (the minor after the last one), so templates can use what's on `main` before it's released. `go install …@vX.Y.Z` counts as that release.
+- **A NepFleet that is too old** doesn't offer the template (`GET /api/v1/templates` lists it under `needsNewer`). It says so once per template version, as an `update.available` notification: "sure 0.2.1 needs NepFleet 0.4.0 or newer; this is 0.3.4. Update NepFleet to get it." The stack's problems show the same line, and so does a plan with `--update-lock` (`template stays at its pin: …`, `templateHeld` in JSON).
+- **Stacks stay on their current template version.** NepFleet only looks at the newest template in the source; it doesn't look for an older one in between that it could run. A stack from a git source keeps its pinned commit and keeps taking image updates. A stack from a local path source has no pin to keep: its plan fails with the same line until NepFleet is updated.
+- **A newest template that doesn't load or validate** for any other reason is handled the same way, without a notification: the stack stays, keeps taking image updates (git sources), and its problems say why.
+- **Unknown fields:** to a release, a template without `requires` that has fields it doesn't know needs a newer NepFleet, and is treated as above. To a build from `main` there is nothing newer: such a template is invalid (a typo), and `template validate` shows the YAML error.
 
-When you add a template feature to NepFleet, give it the next release in the tables of `internal/template/requires.go`; a test fails for built-ins, `generate` kinds and fields that have none.
+When you add a template feature to NepFleet, give it the next release in the tables of `internal/template/requires.go`; a test fails for built-ins, fields and listed values that have none.
 
 ## Web UI
 

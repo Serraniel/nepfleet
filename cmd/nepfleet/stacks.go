@@ -210,12 +210,15 @@ func (e *env) prepare(s *fleet.Stack) (*prepared, error) {
 			}
 		} else {
 			tpl, res, err = e.resolver.Template(*ref)
-			// The source moved to a template this NepFleet can't run:
-			// taking updates keeps the commit it has, and the plan says why.
-			var nn *template.NeedsNewerError
-			if errors.As(err, &nn) && old != nil && old.Source == ref.Source {
-				held = nn.Error()
-				tpl, res, err = e.resolver.TemplateAt(*ref, old.Commit)
+			// Taking updates when the source's template can't be used (it
+			// needs a newer NepFleet, doesn't load or validate, or isn't the
+			// version stack.yaml asks for) keeps the commit the stack has, and
+			// its image updates; the plan says why.
+			if err != nil && e.updateLock && old != nil && old.Source == ref.Source {
+				if ptpl, pres, perr := e.resolver.TemplateAt(*ref, old.Commit); perr == nil {
+					held = heldReason(e, err)
+					tpl, res, err = ptpl, pres, nil
+				}
 			}
 		}
 		if err != nil {
@@ -283,6 +286,16 @@ func (e *env) prepare(s *fleet.Stack) (*prepared, error) {
 	}
 	e.finishPlan(pr)
 	return pr, nil
+}
+
+// heldReason says why a stack's template stays at its pin, as clients may
+// read it (no server paths).
+func heldReason(e *env, err error) string {
+	var nn *template.NeedsNewerError
+	if errors.As(err, &nn) {
+		return nn.Error()
+	}
+	return "the source's template can't be used: " + detailReason(e, err)
 }
 
 // storagePasswords reads the passwords of the network storage a stack's
