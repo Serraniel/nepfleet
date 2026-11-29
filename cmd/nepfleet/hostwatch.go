@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"os"
 	"os/exec"
@@ -86,39 +87,16 @@ func (w *hostWatcher) seen(name string, ok bool, after int, why string, now time
 }
 
 // peers takes one round of checks of the fleet's other hosts (true: it
-// answered). Each outage is reported by one host: the first by name, of
-// this one and those it can reach, other than the one that is down. So
-// with watch on every host, one message goes out, from the first host up.
+// answered). Every host running watch reports what it sees: nothing tells
+// it whether another host runs watch too, and a missed outage is worse than
+// one reported twice. Clients pair by the host that went down (subject),
+// not by the one that saw it.
 func (w *hostWatcher) peers(results map[string]bool, now time.Time) []notify.Event {
-	names := slices.Sorted(func(yield func(string) bool) {
-		for n := range results {
-			if !yield(n) {
-				return
-			}
-		}
-	})
 	var out []notify.Event
-	for _, name := range names {
-		ok := results[name]
-		if !ok && !w.down[name] && !w.observer(name, results) {
-			// Another host reports it; keep counting, so taking over is quick.
-			w.fails[name]++
-			continue
-		}
-		out = append(out, w.seen(name, ok, w.peerDown, "doesn't answer on its SSH port ("+w.sshPort+")", now)...)
+	for _, name := range slices.Sorted(maps.Keys(results)) {
+		out = append(out, w.seen(name, results[name], w.peerDown, "doesn't answer on its SSH port ("+w.sshPort+")", now)...)
 	}
 	return out
-}
-
-// observer says whether this host reports an outage of down: no host before
-// it by name, other than down, answers.
-func (w *hostWatcher) observer(down string, results map[string]bool) bool {
-	for n, ok := range results {
-		if n != down && n < w.self && ok {
-			return false
-		}
-	}
-	return true
 }
 
 // swarmNode is the part of `docker node ls --format '{{json .}}'` used.
@@ -130,17 +108,12 @@ type swarmNode struct {
 	Self          bool   `json:"Self"`
 }
 
-// swarm takes the nodes as the Swarm leader sees them: down nodes are
-// unreachable, and a node newly drained is node.drained. Only the leader
-// reports, so a cluster sends each event once.
+// swarm takes the nodes as a Swarm manager sees them (only managers list
+// them): down nodes are unreachable, and a node newly drained is
+// node.drained. Every manager running watch reports, like the SSH check:
+// whether another one runs watch isn't known.
 func (w *hostWatcher) swarm(nodes []swarmNode, now time.Time) []notify.Event {
-	leader := false
-	for _, n := range nodes {
-		if n.Self && strings.EqualFold(n.ManagerStatus, "Leader") {
-			leader = true
-		}
-	}
-	if !leader {
+	if len(nodes) == 0 {
 		return nil
 	}
 	first := !w.sawSwarm
@@ -148,7 +121,7 @@ func (w *hostWatcher) swarm(nodes []swarmNode, now time.Time) []notify.Event {
 	var out []notify.Event
 	for _, n := range nodes {
 		if n.Self {
-			continue // a leader that answers is up
+			continue // this node, which answers
 		}
 		status := strings.ToLower(n.Status)
 		out = append(out, w.seen(n.Hostname, status == "ready", w.nodeDown, "is "+status+" in the Swarm", now)...)
@@ -201,9 +174,9 @@ func (w *hostWatcher) updates(h *remote.HostUpdates) []notify.Event {
 	return out
 }
 
-// fleetPeers names the fleet's other hosts (hosts/ and the stacks' targets)
-// and where to reach them.
-func fleetPeers(f *fleet.Fleet, self string) map[string]string {
+// fleetHosts names the fleet's hosts (hosts/ and the stacks' targets) and
+// where to reach them. "local", the target of whichever host applies, isn't one.
+func fleetHosts(f *fleet.Fleet) map[string]string {
 	names := map[string]bool{}
 	if entries, err := os.ReadDir(filepath.Join(f.Dir, "hosts")); err == nil {
 		for _, e := range entries {
@@ -217,8 +190,8 @@ func fleetPeers(f *fleet.Fleet, self string) map[string]string {
 			names[s.Spec.Target] = true
 		}
 	}
-	delete(names, self)
 	delete(names, "")
+	delete(names, "local")
 	out := map[string]string{}
 	for n := range names {
 		h, err := f.LoadHost(n)
@@ -228,6 +201,61 @@ func fleetPeers(f *fleet.Fleet, self string) map[string]string {
 		out[n] = h.Spec.Address
 	}
 	return out
+}
+
+// peerSet finds this host among the fleet's hosts and returns the others.
+// This host is the one named like it (NEPFLEET_HOST, --host or the machine's
+// name), else the one whose address is this machine's, else the only host
+// of a single-host fleet. A host at an address of this machine is never a
+// peer. When it can't tell which host it is, it checks none, and says why:
+// checking itself from inside a container could report it unreachable.
+func peerSet(hosts map[string]string, name string, local func(address string) bool) (self string, peers map[string]string, problem string) {
+	peers = map[string]string{}
+	var mine []string
+	for n, addr := range hosts {
+		if n == name || local(addr) {
+			mine = append(mine, n)
+			continue
+		}
+		peers[n] = addr
+	}
+	switch {
+	case hosts[name] != "":
+		return name, peers, ""
+	case len(mine) == 1:
+		return mine[0], peers, ""
+	case len(hosts) == 1:
+		return slices.Collect(maps.Keys(hosts))[0], map[string]string{}, ""
+	case len(peers) == 0:
+		return name, peers, ""
+	}
+	return name, nil, fmt.Sprintf("this host's name %q isn't one of the fleet's hosts (%s), so the others aren't checked: set NEPFLEET_HOST (or --host) to its name",
+		name, strings.Join(slices.Sorted(maps.Keys(hosts)), ", "))
+}
+
+// localAddress says whether an address (a name or an IP) is this machine's.
+func localAddress(ctx context.Context, address string) bool {
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	ips, err := net.DefaultResolver.LookupIPAddr(ctx, address)
+	if err != nil {
+		return false
+	}
+	own, err := net.InterfaceAddrs()
+	if err != nil {
+		return false
+	}
+	for _, ip := range ips {
+		if ip.IP.IsLoopback() {
+			return true
+		}
+		for _, a := range own {
+			if n, ok := a.(*net.IPNet); ok && n.IP.Equal(ip.IP) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // answers says whether a machine answers on the SSH port. A refused
@@ -283,6 +311,7 @@ func watchHosts(ctx context.Context, c common, n *notify.Notifier, stdout, stder
 		updatesOff = true
 		fmt.Fprintln(stderr, "in a container: this host's OS updates aren't checked (run watch on the host for that)")
 	}
+	warned := ""
 	nextUpdates := time.Now().Add(time.Minute)
 	tick := time.NewTicker(time.Minute)
 	defer tick.Stop()
@@ -300,7 +329,14 @@ func watchHosts(ctx context.Context, c common, n *notify.Notifier, stdout, stder
 		now := time.Now()
 		nodes := swarmNodes(ctx)
 		report(e, w.swarm(nodes, now))
-		peers := fleetPeers(e.fleet, c.host)
+		self, peers, problem := peerSet(fleetHosts(e.fleet), c.host, func(a string) bool { return localAddress(ctx, a) })
+		w.self = self
+		if problem != warned {
+			warned = problem
+			if problem != "" {
+				fmt.Fprintln(stderr, problem)
+			}
+		}
 		for _, node := range nodes {
 			delete(peers, node.Hostname) // Swarm says it better
 		}

@@ -4,7 +4,9 @@ package main
 
 import (
 	"context"
+	"maps"
 	"net"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -25,7 +27,7 @@ func TestHostWatcherPeers(t *testing.T) {
 	w := newHostWatcher("b")
 	now := time.Date(2026, 11, 29, 9, 0, 0, 0, time.UTC)
 	at := func(m int) time.Time { return now.Add(time.Duration(m) * time.Minute) }
-	// c misses checks; a is down too, so b is the first host up and reports.
+	// a and c miss checks: the third miss in a row is an outage.
 	for m := range 2 {
 		if got := w.peers(map[string]bool{"a": false, "c": false}, at(m)); len(got) != 0 {
 			t.Fatalf("minute %d: %v", m, names(got))
@@ -52,30 +54,62 @@ func TestHostWatcherPeers(t *testing.T) {
 	if got := w.peers(map[string]bool{"a": true, "c": false}, at(121)); len(got) != 0 {
 		t.Errorf("reachable twice: %v", names(got))
 	}
-	// c's open outage still ends here, though a reports new ones now.
+	// Each host's outage ends on its own.
 	if got := w.peers(map[string]bool{"a": true, "c": true}, at(122)); strings.Join(names(got), ",") != "host.reachable c" {
 		t.Errorf("c back: %v", names(got))
 	}
 }
 
-func TestHostWatcherObserver(t *testing.T) {
+func TestHostWatcherOtherHostsUp(t *testing.T) {
+	// a is up and sorts first, but nothing says it runs watch (the NepFleet
+	// container may run on b alone): b reports c itself.
 	w := newHostWatcher("b")
 	now := time.Date(2026, 11, 29, 9, 0, 0, 0, time.UTC)
-	// a is up and comes first: it reports c, b doesn't.
-	for m := range 5 {
-		if got := w.peers(map[string]bool{"a": true, "c": false}, now.Add(time.Duration(m)*time.Minute)); len(got) != 0 {
-			t.Fatalf("minute %d: %v", m, names(got))
-		}
+	var got []notify.Event
+	for m := range 3 {
+		got = append(got, w.peers(map[string]bool{"a": true, "c": false}, now.Add(time.Duration(m)*time.Minute))...)
 	}
-	// a goes down: b takes over. c has missed enough checks already, so it
-	// goes out now; a's own outage needs its checks first.
-	got := w.peers(map[string]bool{"a": false, "c": false}, now.Add(5*time.Minute))
 	if strings.Join(names(got), ",") != "host.unreachable c" {
-		t.Fatalf("takeover: %v", names(got))
+		t.Fatalf("not reported: %v", names(got))
 	}
-	// A host coming back that was never reported sends nothing.
-	if got := w.peers(map[string]bool{"a": true, "c": true}, now.Add(6*time.Minute)); strings.Join(names(got), ",") != "host.reachable c" {
+	// A host that comes back without having been reported sends nothing.
+	w.peers(map[string]bool{"a": false, "c": false}, now.Add(3*time.Minute))
+	if got := w.peers(map[string]bool{"a": true, "c": true}, now.Add(4*time.Minute)); strings.Join(names(got), ",") != "host.reachable c" {
 		t.Errorf("back: %v", names(got))
+	}
+}
+
+func TestPeerSet(t *testing.T) {
+	none := func(string) bool { return false }
+	keys := func(m map[string]string) string { return strings.Join(slices.Sorted(maps.Keys(m)), ",") }
+	hosts := map[string]string{"nas": "nas.lan", "vps": "vps.example.org", "pi": "192.0.2.7"}
+
+	self, peers, problem := peerSet(hosts, "nas", none)
+	if self != "nas" || keys(peers) != "pi,vps" || problem != "" {
+		t.Errorf("by name: %s %v %q", self, peers, problem)
+	}
+	// A container's hostname that isn't the host's: found by its address.
+	self, peers, problem = peerSet(hosts, "3f9a1c2b7d4e", func(a string) bool { return a == "nas.lan" })
+	if self != "nas" || keys(peers) != "pi,vps" || problem != "" {
+		t.Errorf("by address: %s %v %q", self, peers, problem)
+	}
+	// A host at one of this machine's addresses is never a peer.
+	_, peers, _ = peerSet(hosts, "nas", func(a string) bool { return a == "192.0.2.7" })
+	if keys(peers) != "vps" {
+		t.Errorf("local address: %v", peers)
+	}
+	// Can't tell which host this is: none are checked, and it says so.
+	self, peers, problem = peerSet(hosts, "3f9a1c2b7d4e", none)
+	if len(peers) != 0 || !strings.Contains(problem, "NEPFLEET_HOST") || self != "3f9a1c2b7d4e" {
+		t.Errorf("unknown: %s %v %q", self, peers, problem)
+	}
+	// A single-host fleet is this host, whatever the name says: no peers.
+	self, peers, problem = peerSet(map[string]string{"vps": "vps.example.org"}, "3f9a1c2b7d4e", none)
+	if self != "vps" || len(peers) != 0 || problem != "" {
+		t.Errorf("single host: %s %v %q", self, peers, problem)
+	}
+	if _, peers, problem = peerSet(map[string]string{}, "vps", none); len(peers) != 0 || problem != "" {
+		t.Errorf("no hosts: %v %q", peers, problem)
 	}
 }
 
@@ -131,15 +165,18 @@ func TestHostWatcherSwarm(t *testing.T) {
 			{Hostname: "w1", Status: status, Availability: avail},
 		}
 	}
-	// A manager that isn't the leader reports nothing.
+	// A worker lists no nodes and reports nothing.
+	if got := newHostWatcher("w1").swarm(nil, now); len(got) != 0 {
+		t.Fatalf("worker: %v", names(got))
+	}
+	// A manager that isn't the leader reports too: the leader may not run watch.
 	follower := newHostWatcher("m2")
 	ns := nodes("Down", "Active")
 	ns[0].Self = false
 	ns = append(ns, swarmNode{Hostname: "m2", Status: "Ready", ManagerStatus: "Reachable", Self: true})
-	for range 3 {
-		if got := follower.swarm(ns, now); len(got) != 0 {
-			t.Fatalf("follower: %v", names(got))
-		}
+	follower.swarm(ns, now)
+	if got := follower.swarm(ns, now.Add(time.Minute)); strings.Join(names(got), ",") != "host.unreachable w1" {
+		t.Fatalf("follower: %v", names(got))
 	}
 	// Drained when the leader starts: not news.
 	if got := w.swarm(nodes("Ready", "Drain"), now); len(got) != 0 {
