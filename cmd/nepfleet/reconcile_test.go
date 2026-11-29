@@ -269,6 +269,86 @@ func TestReconcileTemplateNeedsNewer(t *testing.T) {
 	}
 }
 
+// Taking updates (--update-lock) from a git source whose template moved to
+// one this NepFleet can't run keeps the pinned commit, and the plan says why.
+func TestUpdateLockKeepsPinForNewerNepFleet(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	c, dir := newStackFleet(t)
+	c.offline = false // clones the source, a local repository
+	fy := filepath.Join(dir, "fleet.yaml")
+	raw, err := os.ReadFile(fy) //nolint:gosec // the test's fleet
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := regexp.MustCompile(`(?m)^      path: (.*)$`).FindStringSubmatch(string(raw))
+	if src == nil {
+		t.Fatalf("fleet.yaml: %s", raw)
+	}
+	tgit(t, src[1], "init", "-q", "-b", "main")
+	tgit(t, src[1], "add", "-A")
+	tgit(t, src[1], "commit", "-qm", "hello 0.1.0")
+	// The same templates, as a git source: commits are pinned.
+	if err := os.WriteFile(fy, []byte(strings.Replace(string(raw), "      path: "+src[1], "      url: "+src[1], 1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tgit(t, dir, "commit", "-qam", "git source", "--no-verify")
+	if _, err := newStackAPI(c, api.NewStack{Template: "hello", Source: "local", Name: "greeter", Values: map[string]string{"GREETING": "hi"}}, "Ada"); err != nil {
+		t.Fatal(err)
+	}
+	e, err := c.open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := e.fleet.LoadStack("greeter")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := e.prepare(s)
+	if err != nil || p.pin == nil {
+		t.Fatalf("prepare: %v, pin %+v", err, p)
+	}
+	if err := savePin(s.Dir, p.pin); err != nil {
+		t.Fatal(err)
+	}
+	first := *p.pin
+
+	tplFile := filepath.Join(src[1], "apps", "hello", "template.yaml")
+	tpl, err := os.ReadFile(tplFile) //nolint:gosec // the test's template
+	if err != nil {
+		t.Fatal(err)
+	}
+	newer := strings.Replace(string(tpl), "  version: 0.1.0\n", "  version: 0.2.0\n  requires: {nepfleet: \">=99.0.0\"}\n", 1)
+	if err := os.WriteFile(tplFile, []byte(newer), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tgit(t, src[1], "commit", "-qam", "hello 0.2.0")
+
+	e, err = c.open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.updateLock = true
+	p, err = e.prepare(s)
+	if err != nil {
+		t.Fatalf("update-lock: %v", err)
+	}
+	want := "hello 0.2.0 needs NepFleet 99.0.0 or newer; this is " + template.NepFleetVersion + ". Update NepFleet to get it."
+	if p.pin == nil || *p.pin != first || p.pinMoved || p.tpl.Spec.Version != "0.1.0" || p.plan.TemplateHeld != want {
+		t.Fatalf("pin %+v (moved %v), version %s, held %q", p.pin, p.pinMoved, p.tpl.Spec.Version, p.plan.TemplateHeld)
+	}
+	var out bytes.Buffer
+	printPlan(&out, p.plan)
+	if !strings.Contains(out.String(), "template stays at its pin: "+want) {
+		t.Errorf("plan output:\n%s", out.String())
+	}
+
+	// Without --update-lock nothing is held: the pin is what it renders.
+	e.updateLock = false
+	if p, err = e.prepare(s); err != nil || p.plan.TemplateHeld != "" {
+		t.Errorf("pinned: %v, held %q", err, p.plan.TemplateHeld)
+	}
+}
+
 func TestReconcileTemplateUpdate(t *testing.T) {
 	c, dir := newStackFleet(t)
 	t.Cleanup(func() { removeTestProject(t, c.stateDir) })

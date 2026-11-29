@@ -197,6 +197,7 @@ func (e *env) prepare(s *fleet.Stack) (*prepared, error) {
 	var tpl *template.Template
 	var pin *lock.TemplatePin
 	pinMoved := false
+	held := ""
 	if ref := s.Spec.Template; ref != nil {
 		var res source.Resolved
 		old := l.Template
@@ -210,9 +211,10 @@ func (e *env) prepare(s *fleet.Stack) (*prepared, error) {
 		} else {
 			tpl, res, err = e.resolver.Template(*ref)
 			// The source moved to a template this NepFleet can't run:
-			// taking updates keeps the commit it has (reconcile says why).
+			// taking updates keeps the commit it has, and the plan says why.
 			var nn *template.NeedsNewerError
 			if errors.As(err, &nn) && old != nil && old.Source == ref.Source {
+				held = nn.Error()
 				tpl, res, err = e.resolver.TemplateAt(*ref, old.Commit)
 			}
 		}
@@ -274,6 +276,7 @@ func (e *env) prepare(s *fleet.Stack) (*prepared, error) {
 			p.TemplateFrom = l.Template.Source + "@" + l.Template.Commit[:min(12, len(l.Template.Commit))]
 		}
 	}
+	p.TemplateHeld = held
 	pr := &prepared{stack: s, tpl: tpl, out: out, plan: p, secrets: sec, pin: pin, pinMoved: pinMoved, lock: l, signOn: signOn}
 	if err := signOnCallbacks(pr); err != nil {
 		return nil, fmt.Errorf("%s: %w", s.Metadata.Name, err)
@@ -500,6 +503,9 @@ func (e *env) finishPlan(pr *prepared) {
 func printPlan(w io.Writer, p *deploy.Plan) {
 	if p.Empty() {
 		fmt.Fprintf(w, "%s: up to date\n", p.Stack)
+		if p.TemplateHeld != "" {
+			fmt.Fprintf(w, "  template stays at its pin: %s\n", p.TemplateHeld)
+		}
 		return
 	}
 	state := "update"
@@ -515,6 +521,9 @@ func printPlan(w io.Writer, p *deploy.Plan) {
 	}
 	if p.TemplateFrom != "" {
 		fmt.Fprintf(w, "  template %s → %s\n", p.TemplateFrom, p.Template)
+	}
+	if p.TemplateHeld != "" {
+		fmt.Fprintf(w, "  template stays at its pin: %s\n", p.TemplateHeld)
 	}
 	for _, c := range p.Changes {
 		fmt.Fprintf(w, "  %-8s %s\n", c.Kind, c.Path)
@@ -945,10 +954,10 @@ func (e *env) previewUpdate(ctx context.Context, p *prepared, stderr io.Writer) 
 	for _, s := range skipped {
 		fmt.Fprintf(stderr, "%s: ⚠ cannot resolve %s, its pin stays as is\n", p.stack.Metadata.Name, s)
 	}
-	tplNow, tplFrom := p.plan.Template, p.plan.TemplateFrom
+	tplNow, tplFrom, tplHeld := p.plan.Template, p.plan.TemplateFrom, p.plan.TemplateHeld
 	p.plan, err = deploy.PlanStack(p.stack.Metadata.Name, p.stack.Spec.Mode, deploy.StackDir(e.stateDir, p.stack.Metadata.Name), p.out, updated.Images)
 	if err == nil {
-		p.plan.Template, p.plan.TemplateFrom = tplNow, tplFrom
+		p.plan.Template, p.plan.TemplateFrom, p.plan.TemplateHeld = tplNow, tplFrom, tplHeld
 		_ = p.plan.RefineServices(ctx, deploy.Docker{}, p.out)
 		e.finishPlan(p)
 	}
