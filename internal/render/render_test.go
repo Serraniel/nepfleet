@@ -27,6 +27,7 @@ kind: Template
 metadata: {name: app, title: App, description: d, tier: app}
 spec:
   version: 1.0.0
+  requires: {nepfleet: ">=0.4.0"}
   compose: compose.yaml
   images: [{name: nginx, track: minor}]
   inputs:

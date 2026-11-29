@@ -65,15 +65,15 @@ func updateSummary(updates []imageUpdate) string {
 }
 
 // notifiedOnce remembers what was last said per stack, so a timer doesn't repeat it.
+//
+// A file that can't be read counts as said: better one message missed than
+// one repeated every round. It is written whole (a temporary file renamed
+// over it), so a reader never sees half of it.
 func notifiedOnce(stateDir, stack, summary string) (bool, error) {
 	path := filepath.Join(stateDir, "updates", "notified.json")
-	seen := map[string]string{}
-	if raw, err := os.ReadFile(path); err == nil { //nolint:gosec // the installation's own state directory
-		if json.Unmarshal(raw, &seen) != nil {
-			seen = map[string]string{}
-		}
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return true, err
+	seen, err := readNotified(path)
+	if err != nil {
+		return false, err
 	}
 	if seen[stack] == summary {
 		return false, nil
@@ -86,7 +86,40 @@ func notifiedOnce(stateDir, stack, summary string) (bool, error) {
 	if err != nil {
 		return true, err
 	}
-	return true, os.WriteFile(path, raw, 0o600)
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".notified-*.json")
+	if err != nil {
+		return true, err
+	}
+	defer os.Remove(tmp.Name()) //nolint:errcheck // gone after the rename
+	if _, err := tmp.Write(raw); err != nil {
+		_ = tmp.Close()
+		return true, err
+	}
+	if err := tmp.Close(); err != nil {
+		return true, err
+	}
+	return true, os.Rename(tmp.Name(), path)
+}
+
+// readNotified reads what notifiedOnce recorded. A file that doesn't decode
+// is read once more (a writer of an older NepFleet, which wrote in place,
+// may have been halfway), then started afresh.
+func readNotified(path string) (map[string]string, error) {
+	for try := 0; ; try++ {
+		seen := map[string]string{}
+		raw, err := os.ReadFile(path) //nolint:gosec // the installation's own state directory
+		switch {
+		case errors.Is(err, os.ErrNotExist):
+			return seen, nil
+		case err != nil:
+			return nil, err
+		case json.Unmarshal(raw, &seen) == nil:
+			return seen, nil
+		case try > 0:
+			return map[string]string{}, nil
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
 }
 
 // inUpdateWindow says whether updates: auto may act now.
@@ -157,6 +190,11 @@ func runUpdates(ctx context.Context, c common, names []string, now bool, wait ti
 		step++
 		fmt.Fprintf(stdout, "updates: step %d/%d: %s\n", step, steps, "checking "+name)
 		updates, err := e.stackUpdates(ctx, s)
+		if nn := ownTooNew(s, err); nn != nil {
+			// Not this stack's error: said once per template version.
+			e.tooOldOnce(s.Spec.Template.Source, nn, stdout)
+			continue
+		}
 		if err != nil {
 			errs = append(errs, err)
 			continue

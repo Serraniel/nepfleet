@@ -541,6 +541,24 @@
             "null"
           ]
         },
+        "requires": {
+          "additionalProperties": false,
+          "description": "Requires names the oldest NepFleet that runs the template, when it uses something the first releases don't have (template validate says).",
+          "properties": {
+            "nepfleet": {
+              "description": "NepFleet is the oldest NepFleet release that runs the template, as \">=X.Y.Z\". template validate says when the template uses something newer. An older NepFleet doesn't offer the template, and keeps stacks on the template version they have.",
+              "pattern": "^>=(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "nepfleet"
+          ],
+          "type": [
+            "object",
+            "null"
+          ]
+        },
         "supports": {
           "additionalProperties": false,
           "description": "Supports flags which NepFleet integrations a template wires up.",

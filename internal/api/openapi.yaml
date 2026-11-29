@@ -105,13 +105,40 @@ paths:
       description: >-
         Needs the read scope. Each source has its commit and its catalogue, in the
         index.json format. Templates that don't validate are listed as invalid;
+        templates that need a newer NepFleet (spec.requires.nepfleet) are listed
+        under needsNewer, one line each saying which release; neither is offered.
         installed names the source's templates that stacks on the server's host use.
       responses:
         "200":
           description: Template sources
           content:
             application/json:
-              schema: { type: object }
+              schema:
+                type: array
+                items:
+                  type: object
+                  required: [source, templates, installed]
+                  properties:
+                    source: { type: string }
+                    commit: { type: string }
+                    templates:
+                      type: array
+                      description: index.json entries; requires is the NepFleet release each needs, when it isn't any.
+                      items: { type: object }
+                    invalid:
+                      type: array
+                      items: { type: string }
+                      description: Paths of templates that don't validate.
+                    needsNewer:
+                      type: array
+                      items: { type: string }
+                      description: >-
+                        Per template this NepFleet is too old for, e.g. "sure 0.2.1 needs
+                        NepFleet 0.4.0 or newer; this is 0.3.4. Update NepFleet to get it."
+                    installed:
+                      type: array
+                      items: { type: string }
+                  additionalProperties: true
         "401": { $ref: "#/components/responses/Unauthorized" }
   /api/v1/stacks/{name}:
     get:
@@ -2472,4 +2499,10 @@ components:
           type: string
           enum: [log, enforce]
           description: The stack's egress mode, when it isn't off.
+        templateHeld:
+          type: string
+          description: >-
+            With image updates (updateLock): why the template stays at its pinned
+            commit though the source moved on, e.g. the newest template needs a
+            newer NepFleet or doesn't load.
       additionalProperties: true

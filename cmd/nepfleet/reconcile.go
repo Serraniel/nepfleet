@@ -185,6 +185,12 @@ func (r *reconciler) once(ctx context.Context) bool {
 		stackProblems.setPlan(s.Dir, files, planProblems(e, s, err))
 		if err != nil {
 			stackProblems.setUpdate(s.Dir, files, update)
+			// A template version this NepFleet can't run: said once for
+			// all stacks that use it, not as each stack's error.
+			if nn := ownTooNew(s, err); nn != nil {
+				e.tooOldOnce(s.Spec.Template.Source, nn, r.log)
+				continue
+			}
 			r.hold(e, name, "error:"+err.Error(), notify.Event{Name: "apply.pending", Severity: notify.Warning, Stack: name,
 				Title: name + " can't be planned", Message: cleanReason(err, e.fleet.Dir)})
 			continue
@@ -238,11 +244,32 @@ func (r *reconciler) once(ctx context.Context) bool {
 // person's decision: a new major, or an auto stack whose move belongs to
 // origin. A manual stack's same-major update is the person's to take anyway.
 func (r *reconciler) templateMove(e *env, s *fleet.Stack, synced bool) (moved bool, blocked string, err error) {
-	u, err := e.newerTemplate(s)
-	if err != nil || u == nil {
-		return false, "", err
-	}
 	name := s.Metadata.Name
+	u, err := e.newerTemplate(s)
+	if err != nil {
+		// The source's template doesn't load or validate: the stack stays
+		// on its version, keeps taking image updates, and its problems say
+		// why. Logged when it changes, not each round.
+		why := fmt.Sprintf("The %s template in source %s can't be used, so the stack stays on %s: %s",
+			s.Spec.Template.Name, s.Spec.Template.Source, s.Spec.Template.Version, detailReason(e, err))
+		if !r.isHeld(name+"#template", "error:"+why) {
+			r.holdQuiet(name+"#template", "error:"+why)
+			fmt.Fprintf(r.log, "reconcile: %s: template: %v\n", name, err)
+		}
+		// When what the stack renders from fails the same way (a path
+		// source, no pin), that is its template problem, said once.
+		if _, perr := e.pinnedTemplate(s); perr != nil {
+			return false, "", nil
+		}
+		return false, why, nil
+	}
+	if u == nil {
+		return false, "", nil
+	}
+	if u.tooNew != nil {
+		e.tooOldOnce(s.Spec.Template.Source, u.tooNew, r.log)
+		return false, u.tooNew.Error(), nil
+	}
 	if s.Spec.Apply == "auto" && u.sameMajor && !synced {
 		fmt.Fprintf(r.log, "reconcile: %s: template %s %s → %s\n", name, s.Spec.Template.Name, u.from, u.to)
 		return true, "", e.moveTemplate(s, u, reconcileAuthor)

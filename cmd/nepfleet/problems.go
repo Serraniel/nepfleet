@@ -148,6 +148,12 @@ func publicReason(e *env, err error) string {
 	return scrubReason(err, e.fleet.Dir)
 }
 
+// detailReason is publicReason with every line of err, run together: for a
+// template's problems, whose details are on the lines after the first.
+func detailReason(e *env, err error) string {
+	return scrubReason(errors.New(strings.Join(strings.Fields(err.Error()), " ")), e.fleet.Dir)
+}
+
 func scrubReason(err error, fleetDir string) string {
 	dirs := []string{fleetDir}
 	if cache, cerr := os.UserCacheDir(); cerr == nil {

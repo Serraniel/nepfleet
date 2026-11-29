@@ -197,6 +197,7 @@ func (e *env) prepare(s *fleet.Stack) (*prepared, error) {
 	var tpl *template.Template
 	var pin *lock.TemplatePin
 	pinMoved := false
+	held := ""
 	if ref := s.Spec.Template; ref != nil {
 		var res source.Resolved
 		old := l.Template
@@ -209,6 +210,16 @@ func (e *env) prepare(s *fleet.Stack) (*prepared, error) {
 			}
 		} else {
 			tpl, res, err = e.resolver.Template(*ref)
+			// Taking updates when the source's template can't be used (it
+			// needs a newer NepFleet, doesn't load or validate, or isn't the
+			// version stack.yaml asks for) keeps the commit the stack has, and
+			// its image updates; the plan says why.
+			if err != nil && e.updateLock && old != nil && old.Source == ref.Source {
+				if ptpl, pres, perr := e.resolver.TemplateAt(*ref, old.Commit); perr == nil {
+					held = heldReason(e, err)
+					tpl, res, err = ptpl, pres, nil
+				}
+			}
 		}
 		if err != nil {
 			return nil, err
@@ -268,12 +279,23 @@ func (e *env) prepare(s *fleet.Stack) (*prepared, error) {
 			p.TemplateFrom = l.Template.Source + "@" + l.Template.Commit[:min(12, len(l.Template.Commit))]
 		}
 	}
+	p.TemplateHeld = held
 	pr := &prepared{stack: s, tpl: tpl, out: out, plan: p, secrets: sec, pin: pin, pinMoved: pinMoved, lock: l, signOn: signOn}
 	if err := signOnCallbacks(pr); err != nil {
 		return nil, fmt.Errorf("%s: %w", s.Metadata.Name, err)
 	}
 	e.finishPlan(pr)
 	return pr, nil
+}
+
+// heldReason says why a stack's template stays at its pin, as clients may
+// read it (no server paths).
+func heldReason(e *env, err error) string {
+	var nn *template.NeedsNewerError
+	if errors.As(err, &nn) {
+		return nn.Error()
+	}
+	return "the source's template can't be used: " + detailReason(e, err)
 }
 
 // storagePasswords reads the passwords of the network storage a stack's
@@ -494,6 +516,9 @@ func (e *env) finishPlan(pr *prepared) {
 func printPlan(w io.Writer, p *deploy.Plan) {
 	if p.Empty() {
 		fmt.Fprintf(w, "%s: up to date\n", p.Stack)
+		if p.TemplateHeld != "" {
+			fmt.Fprintf(w, "  template stays at its pin: %s\n", p.TemplateHeld)
+		}
 		return
 	}
 	state := "update"
@@ -509,6 +534,9 @@ func printPlan(w io.Writer, p *deploy.Plan) {
 	}
 	if p.TemplateFrom != "" {
 		fmt.Fprintf(w, "  template %s → %s\n", p.TemplateFrom, p.Template)
+	}
+	if p.TemplateHeld != "" {
+		fmt.Fprintf(w, "  template stays at its pin: %s\n", p.TemplateHeld)
 	}
 	for _, c := range p.Changes {
 		fmt.Fprintf(w, "  %-8s %s\n", c.Kind, c.Path)
@@ -939,10 +967,10 @@ func (e *env) previewUpdate(ctx context.Context, p *prepared, stderr io.Writer) 
 	for _, s := range skipped {
 		fmt.Fprintf(stderr, "%s: ⚠ cannot resolve %s, its pin stays as is\n", p.stack.Metadata.Name, s)
 	}
-	tplNow, tplFrom := p.plan.Template, p.plan.TemplateFrom
+	tplNow, tplFrom, tplHeld := p.plan.Template, p.plan.TemplateFrom, p.plan.TemplateHeld
 	p.plan, err = deploy.PlanStack(p.stack.Metadata.Name, p.stack.Spec.Mode, deploy.StackDir(e.stateDir, p.stack.Metadata.Name), p.out, updated.Images)
 	if err == nil {
-		p.plan.Template, p.plan.TemplateFrom = tplNow, tplFrom
+		p.plan.Template, p.plan.TemplateFrom, p.plan.TemplateHeld = tplNow, tplFrom, tplHeld
 		_ = p.plan.RefineServices(ctx, deploy.Docker{}, p.out)
 		e.finishPlan(p)
 	}

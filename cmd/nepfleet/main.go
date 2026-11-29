@@ -33,6 +33,7 @@ import (
 
 	"golang.org/x/crypto/acme/autocert"
 
+	"github.com/Serraniel/nepfleet"
 	"github.com/Serraniel/nepfleet/internal/api"
 	"github.com/Serraniel/nepfleet/internal/auth"
 	"github.com/Serraniel/nepfleet/internal/deploy"
@@ -99,6 +100,8 @@ Stack commands take --fleet <dir> (default .), --state <dir> and --host <name>.
 var releaseTag = regexp.MustCompile(`^v\d+\.\d+\.\d+$`)
 
 func main() {
+	// Edge and local builds count as the next release (nepfleet.Version).
+	template.NepFleetVersion = nepfleet.Version(version)
 	if releaseTag.MatchString(version) {
 		fleet.SchemaRef = version // schema links in written files match this release
 	}
@@ -222,10 +225,7 @@ func indexTemplates(root string, stdout, stderr io.Writer) error {
 	}
 	var ts []*template.Template
 	for _, dir := range dirs {
-		t, err := template.Load(dir)
-		if err == nil {
-			err = t.Validate()
-		}
+		t, err := loadChecked(dir)
 		if err != nil {
 			fmt.Fprintf(stderr, "FAIL %s\n  %s\n", dir, strings.ReplaceAll(err.Error(), "\n", "\n  "))
 			return errors.New("not indexing invalid templates; see nepfleet template validate")
@@ -240,6 +240,21 @@ func indexTemplates(root string, stdout, stderr io.Writer) error {
 	enc.SetIndent("", "  ")
 	enc.SetEscapeHTML(false)
 	return enc.Encode(c)
+}
+
+// loadChecked loads and validates a template for template validate and
+// index. There, fields this NepFleet doesn't know are said as they are: the
+// author's typo, or a field of a newer NepFleet than the one checking.
+func loadChecked(dir string) (*template.Template, error) {
+	t, err := template.Load(dir)
+	var nn *template.NeedsNewerError
+	if errors.As(err, &nn) && nn.Needs == "" {
+		return nil, fmt.Errorf("%w (a typo, or a field of a NepFleet newer than this one, %s)", nn.Unknown, template.NepFleetVersion)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return t, t.Validate()
 }
 
 func findTemplates(roots []string) ([]string, error) {
@@ -271,11 +286,7 @@ func validateTemplates(roots []string, out io.Writer) error {
 	}
 	failed := 0
 	for _, dir := range dirs {
-		t, err := template.Load(dir)
-		if err == nil {
-			err = t.Validate()
-		}
-		if err != nil {
+		if _, err := loadChecked(dir); err != nil {
 			failed++
 			fmt.Fprintf(out, "FAIL %s\n  %s\n", dir, strings.ReplaceAll(err.Error(), "\n", "\n  "))
 			continue
@@ -810,6 +821,9 @@ type sourceCatalogue struct {
 	Templates []template.Entry `json:"templates"`
 	// Invalid lists templates that do not validate (not offered).
 	Invalid []string `json:"invalid,omitempty"`
+	// NeedsNewer says, per template this NepFleet is too old for (not
+	// offered), which release it needs.
+	NeedsNewer []string `json:"needsNewer,omitempty"`
 	// Installed lists the source's templates that stacks on this host use,
 	// so a form can say what a template needs that isn't here (Caddy for a
 	// domain, Uptime Kuma for monitors).
@@ -859,6 +873,11 @@ func sourceCatalogues(c common) ([]sourceCatalogue, error) {
 			t, err := template.Load(dir)
 			if err == nil {
 				err = t.Validate()
+			}
+			var nn *template.NeedsNewerError
+			if errors.As(err, &nn) {
+				sc.NeedsNewer = append(sc.NeedsNewer, nn.Error())
+				continue
 			}
 			if err != nil {
 				sc.Invalid = append(sc.Invalid, relTo(res.Dir, dir))

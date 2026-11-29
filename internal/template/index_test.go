@@ -36,6 +36,22 @@ func TestIndex(t *testing.T) {
 	if regexp.MustCompile(`:null`).Match(raw) {
 		t.Errorf("null in JSON: %s", raw)
 	}
+	if c.Templates[1].Requires != nil {
+		t.Errorf("the demo runs on any release: %+v", c.Templates[1].Requires)
+	}
+	// What a template needs: declared, else what it uses.
+	demo.Spec.Requires = &Requires{NepFleet: ">=0.5.0"}
+	keep := &Template{Metadata: Metadata{Name: "keep", Tier: "app"}, Dir: filepath.Join("testdata", "keep"),
+		Spec: Spec{Files: []File{{Src: "a", Dest: "b", Keep: true}}}}
+	if c, err = Index("testdata", []*Template{demo, keep}); err != nil {
+		t.Fatal(err)
+	}
+	if r := c.Templates[0].Requires; r == nil || r.NepFleet != ">=0.5.0" {
+		t.Errorf("declared: %+v", r)
+	}
+	if r := c.Templates[1].Requires; r == nil || r.NepFleet != ">=0.2.0" {
+		t.Errorf("inferred: %+v", r)
+	}
 	twin := &Template{Metadata: Metadata{Name: "zz-system", Tier: "app"}, Dir: filepath.Join("testdata", "y", "zz-system")}
 	if _, err := Index("testdata", []*Template{sys, twin}); err == nil {
 		t.Error("two templates with the same name must be refused")

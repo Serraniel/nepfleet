@@ -7,7 +7,6 @@
 package template
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
 	"maps"
@@ -77,6 +76,9 @@ type Spec struct {
 	// OIDC declares sign-on through OpenID Connect: NepFleet registers a
 	// client for each stack in the fleet's provider (docs/sign-on.md).
 	OIDC *OIDC `yaml:"oidc"`
+	// Requires names the oldest NepFleet that runs the template, when it
+	// uses something the first releases don't have (template validate says).
+	Requires *Requires `yaml:"requires"`
 }
 
 // BotCheck is what a template knows about putting Anubis in front of it.
@@ -268,17 +270,18 @@ var (
 	rollbacks     = []string{"restore", "revert"}
 )
 
-// Load reads and strictly decodes dir/template.yaml. It does not validate.
+// Load reads and strictly decodes dir/template.yaml. It does not validate. A
+// template this NepFleet can't run, as it asks for a newer release
+// (spec.requires.nepfleet) or has fields this one doesn't know, is a
+// *NeedsNewerError.
 func Load(dir string) (*Template, error) {
 	raw, err := os.ReadFile(filepath.Join(dir, "template.yaml"))
 	if err != nil {
 		return nil, err
 	}
-	dec := yaml.NewDecoder(bytes.NewReader(raw))
-	dec.KnownFields(true)
 	var t Template
-	if err := dec.Decode(&t); err != nil {
-		return nil, fmt.Errorf("%s: %w", filepath.Join(dir, "template.yaml"), err)
+	if err := decodeRunnable(raw, filepath.Join(dir, "template.yaml"), &t); err != nil {
+		return nil, err
 	}
 	t.Dir = dir
 	return &t, nil
@@ -435,6 +438,7 @@ func (t *Template) Validate() error {
 		errs = append(errs, t.checkCompose(declared)...)
 	}
 	errs = append(errs, t.checkOIDC(declared)...)
+	errs = append(errs, t.checkRequires()...)
 	for _, f := range s.Files {
 		if !local(f.Src) || !local(f.Dest) {
 			bad("spec.files %q -> %q: paths must stay inside the template", f.Src, f.Dest)

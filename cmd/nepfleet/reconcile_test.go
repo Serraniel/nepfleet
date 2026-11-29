@@ -5,6 +5,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/Serraniel/nepfleet/internal/api"
 	"github.com/Serraniel/nepfleet/internal/deploy"
+	"github.com/Serraniel/nepfleet/internal/template"
 )
 
 // removeTestProject removes the containers and networks a test started:
@@ -182,6 +184,252 @@ func TestSetTemplateVersion(t *testing.T) {
 
 // An auto stack moves to a newer template of the same major by itself, and
 // is applied with it; a new major version is only announced.
+// A source whose template needs a newer NepFleet: the stack stays where it
+// is, and that is said once, not per stack and check.
+func TestReconcileTemplateNeedsNewer(t *testing.T) {
+	c, dir := newStackFleet(t)
+	for _, name := range []string{"greeter", "hallo"} {
+		if _, err := newStackAPI(c, api.NewStack{Template: "hello", Source: "local", Name: name, Values: map[string]string{"GREETING": "hi"}}, "Ada"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// One planned (auto), one not (manual).
+	path := filepath.Join(dir, "stacks", "hallo", "stack.yaml")
+	raw, err := os.ReadFile(path) //nolint:gosec // the test's fleet
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), "apply: auto") {
+		t.Fatalf("stack.yaml: %s", raw)
+	}
+	if err := os.WriteFile(path, []byte(strings.Replace(string(raw), "apply: auto", "apply: manual", 1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tgit(t, dir, "add", "-A")
+	tgit(t, dir, "commit", "-qm", "manual", "--no-verify")
+	e, err := c.open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := ""
+	for _, ts := range e.fleet.Spec.TemplateSources {
+		if ts.Name == "local" {
+			src = ts.Path
+		}
+	}
+	tplFile := filepath.Join(src, "apps", "hello", "template.yaml")
+	raw, err = os.ReadFile(tplFile) //nolint:gosec // the test's template
+	if err != nil {
+		t.Fatal(err)
+	}
+	newer := strings.Replace(string(raw), "  version: 0.1.0\n", "  version: 0.2.0\n  requires: {nepfleet: \">=99.0.0\"}\n  future: {x: 1}\n", 1)
+	if err := os.WriteFile(tplFile, []byte(newer), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx := context.Background()
+	var log bytes.Buffer
+	r := newReconciler(c, reconcileEvery, &log)
+	r.once(ctx)
+	r.once(ctx)
+	want := "hello 0.2.0 needs NepFleet 99.0.0 or newer; this is " + template.NepFleetVersion + ". Update NepFleet to get it."
+	if n := strings.Count(log.String(), want); n != 1 {
+		t.Errorf("said %d times, want once:\n%s", n, log.String())
+	}
+	if strings.Contains(log.String(), "template:") || strings.Contains(log.String(), "→") {
+		t.Errorf("an error or a move:\n%s", log.String())
+	}
+	evs, err := eventStore(c.stateDir).After(0, 100, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(evs) != 1 || evs[0].Name != "update.available" || evs[0].Message != want {
+		t.Errorf("events: %+v", evs)
+	}
+	for _, name := range []string{"greeter", "hallo"} {
+		s, err := e.fleet.LoadStack(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if s.Spec.Template.Version != "0.1.0" {
+			t.Errorf("%s moved to %s", name, s.Spec.Template.Version)
+		}
+		if p := stackProblems.get(s.Dir, stackFingerprint(s.Dir)); !strings.Contains(fmt.Sprint(p), want) {
+			t.Errorf("%s: problems %+v", name, p)
+		}
+	}
+
+	// The update checks say nothing more.
+	log.Reset()
+	if err := runUpdates(ctx, c, nil, false, applyWait, &log, &log); err != nil {
+		t.Errorf("updates: %v\n%s", err, log.String())
+	}
+	if strings.Contains(log.String(), "needs NepFleet") {
+		t.Errorf("said again:\n%s", log.String())
+	}
+}
+
+// Taking updates (--update-lock) from a git source whose template moved to
+// one this NepFleet can't run keeps the pinned commit, and the plan says why.
+func TestUpdateLockKeepsPinForNewerNepFleet(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	c, dir := newStackFleet(t)
+	c.offline = false // clones the source, a local repository
+	fy := filepath.Join(dir, "fleet.yaml")
+	raw, err := os.ReadFile(fy) //nolint:gosec // the test's fleet
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := regexp.MustCompile(`(?m)^      path: (.*)$`).FindStringSubmatch(string(raw))
+	if src == nil {
+		t.Fatalf("fleet.yaml: %s", raw)
+	}
+	tgit(t, src[1], "init", "-q", "-b", "main")
+	tgit(t, src[1], "add", "-A")
+	tgit(t, src[1], "commit", "-qm", "hello 0.1.0")
+	// The same templates, as a git source: commits are pinned.
+	if err := os.WriteFile(fy, []byte(strings.Replace(string(raw), "      path: "+src[1], "      url: "+src[1], 1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tgit(t, dir, "commit", "-qam", "git source", "--no-verify")
+	if _, err := newStackAPI(c, api.NewStack{Template: "hello", Source: "local", Name: "greeter", Values: map[string]string{"GREETING": "hi"}}, "Ada"); err != nil {
+		t.Fatal(err)
+	}
+	e, err := c.open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := e.fleet.LoadStack("greeter")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := e.prepare(s)
+	if err != nil || p.pin == nil {
+		t.Fatalf("prepare: %v, pin %+v", err, p)
+	}
+	if err := savePin(s.Dir, p.pin); err != nil {
+		t.Fatal(err)
+	}
+	first := *p.pin
+
+	tplFile := filepath.Join(src[1], "apps", "hello", "template.yaml")
+	tpl, err := os.ReadFile(tplFile) //nolint:gosec // the test's template
+	if err != nil {
+		t.Fatal(err)
+	}
+	newer := strings.Replace(string(tpl), "  version: 0.1.0\n", "  version: 0.2.0\n  requires: {nepfleet: \">=99.0.0\"}\n", 1)
+	if err := os.WriteFile(tplFile, []byte(newer), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tgit(t, src[1], "commit", "-qam", "hello 0.2.0")
+
+	e, err = c.open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.updateLock = true
+	p, err = e.prepare(s)
+	if err != nil {
+		t.Fatalf("update-lock: %v", err)
+	}
+	want := "hello 0.2.0 needs NepFleet 99.0.0 or newer; this is " + template.NepFleetVersion + ". Update NepFleet to get it."
+	if p.pin == nil || *p.pin != first || p.pinMoved || p.tpl.Spec.Version != "0.1.0" || p.plan.TemplateHeld != want {
+		t.Fatalf("pin %+v (moved %v), version %s, held %q", p.pin, p.pinMoved, p.tpl.Spec.Version, p.plan.TemplateHeld)
+	}
+	var out bytes.Buffer
+	printPlan(&out, p.plan)
+	if !strings.Contains(out.String(), "template stays at its pin: "+want) {
+		t.Errorf("plan output:\n%s", out.String())
+	}
+
+	// Without --update-lock nothing is held: the pin is what it renders.
+	e.updateLock = false
+	if p, err = e.prepare(s); err != nil || p.plan.TemplateHeld != "" {
+		t.Errorf("pinned: %v, held %q", err, p.plan.TemplateHeld)
+	}
+
+	// A newest template that doesn't validate at all keeps the pin too.
+	broken := strings.Replace(string(tpl), "  version: 0.1.0\n", "  version: 0.3.0\n", 1) + "  futur: {x: 1}\n"
+	if err := os.WriteFile(tplFile, []byte(broken), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tgit(t, src[1], "commit", "-qam", "hello 0.3.0, broken")
+	if e, err = c.open(); err != nil {
+		t.Fatal(err)
+	}
+	e.updateLock = true
+	p, err = e.prepare(s)
+	if err != nil || *p.pin != first || p.tpl.Spec.Version != "0.1.0" ||
+		!strings.HasPrefix(p.plan.TemplateHeld, "the source's template can't be used: ") || !strings.Contains(p.plan.TemplateHeld, "field futur") ||
+		strings.Contains(p.plan.TemplateHeld, src[1]) {
+		t.Errorf("broken: %v, held %q", err, p.plan.TemplateHeld)
+	}
+	// Reconcile: the stack stays on its pin, and its problems say why.
+	var log bytes.Buffer
+	r := newReconciler(c, reconcileEvery, &log)
+	moved, blocked, err := r.templateMove(e, s, false)
+	if moved || err != nil || !strings.HasPrefix(blocked, "The hello template in source local can't be used, so the stack stays on 0.1.0: ") ||
+		!strings.Contains(blocked, "field futur") || strings.Contains(blocked, src[1]) {
+		t.Errorf("reconcile: %v %v %q", moved, err, blocked)
+	}
+}
+
+// A source whose template doesn't validate (a typo, to a build from main):
+// the stack stays, its problems say why, and nothing is announced.
+func TestReconcileBrokenTemplate(t *testing.T) {
+	c, dir := newStackFleet(t)
+	if _, err := newStackAPI(c, api.NewStack{Template: "hello", Source: "local", Name: "greeter", Values: map[string]string{"GREETING": "hi"}}, "Ada"); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "stacks", "greeter", "stack.yaml")
+	raw, err := os.ReadFile(path) //nolint:gosec // the test's fleet
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(strings.Replace(string(raw), "apply: auto", "apply: manual", 1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tgit(t, dir, "commit", "-qam", "manual", "--no-verify")
+	e, err := c.open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := ""
+	for _, ts := range e.fleet.Spec.TemplateSources {
+		if ts.Name == "local" {
+			src = ts.Path
+		}
+	}
+	tplFile := filepath.Join(src, "apps", "hello", "template.yaml")
+	tpl, err := os.ReadFile(tplFile) //nolint:gosec // the test's template
+	if err != nil {
+		t.Fatal(err)
+	}
+	broken := strings.Replace(string(tpl), "  version: 0.1.0\n", "  version: 0.2.0\n", 1) + "  futur: {x: 1}\n"
+	if err := os.WriteFile(tplFile, []byte(broken), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var log bytes.Buffer
+	r := newReconciler(c, reconcileEvery, &log)
+	r.once(context.Background())
+	r.once(context.Background())
+	if n := strings.Count(log.String(), "greeter: template:"); n != 1 || strings.Contains(log.String(), "needs a newer NepFleet") {
+		t.Errorf("logged %d times:\n%s", n, log.String())
+	}
+	if evs, _ := eventStore(c.stateDir).After(0, 100, nil); len(evs) != 0 {
+		t.Errorf("events: %+v", evs)
+	}
+	s, err := e.fleet.LoadStack("greeter")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A path source has no pin to stay on: it's the stack's template problem.
+	if p := stackProblems.get(s.Dir, stackFingerprint(s.Dir)); len(p) != 1 || p[0].Kind != api.ProblemTemplate || p[0].Message == "" {
+		t.Errorf("problems: %+v", p)
+	}
+}
+
 func TestReconcileTemplateUpdate(t *testing.T) {
 	c, dir := newStackFleet(t)
 	t.Cleanup(func() { removeTestProject(t, c.stateDir) })
