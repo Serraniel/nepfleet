@@ -51,10 +51,11 @@ Each channel's last send attempt is kept in `<state>/notify/deliveries.json`: wh
 | `security.vulnerable_image` | warning | yes, by `sbom --advisories --notify` |
 | `key.backup` (the age key was downloaded through the API) | warning | yes |
 | `alert.<source>` (from another tool, e.g. Dozzle) | warning | yes |
+| `host.unreachable` / `host.reachable` (after `host.unreachable`) / `node.drained` | error / info / info | yes, by `watch` |
+| `host.update_pending` / `host.reboot_required` | info / warning | yes, by `watch` with `spec.updates.host` on |
 | `update.beyond_track` (a new major version, needs a template change) | info | not yet |
 | `backup.failed` / `restore.completed` | error / info | not yet |
-| `host.update_pending` / `host.update_failed` / `host.reboot_required` | info / error / warning | not yet |
-| `host.unreachable` / `host.reachable` / `node.drained` | error / info / info | not yet |
+| `host.update_failed` | error | not yet: unattended host updates aren't built |
 | `security.login_failed_repeatedly` / `security.token_created` | warning / info | not yet |
 
 Discord, Slack, Teams, ntfy and Telegram receive the title and a colour or priority for the severity. The message ends with the stack and host. For applies, it also lists what changed (`changed compose.yaml, changed image nginx:1.29`, …). With `notifications.uiURL` set, for example `uiURL: https://nepfleet.example.org`, messages about a stack link to `<uiURL>/stacks/<name>`. Signed webhooks get the link as `url`.
@@ -116,6 +117,19 @@ Every event is also recorded on the host, in `<state>/events/events.jsonl`, whet
 - **How to run it:** as a service next to Docker, for example a systemd unit or the NepFleet container. Run it on every host whose containers you want watched.
 
 - **Refused connections:** every 10 minutes, `watch` also reads the logs of stacks in egress mode `enforce`, and reports what they were refused, by name where it saw the lookup (`egress.denied`). The title is the same each time, so dedup holds back repeats until the window passes. `nepfleet egress suggest <stack>` lists everything.
+
+## Host problems
+
+`nepfleet watch` also checks the fleet's machines once a minute. The fleet does this itself, so the app doesn't need to be connected.
+
+- **Other hosts:** the hosts in `hosts/` and the stacks' targets, at their `address`. A host counts as up when it answers on its SSH port, 22. A refused connection counts as an answer, since the machine is up. After 3 missed checks in a row, it is `host.unreachable`.
+- **Swarm nodes:** on a Swarm manager, a node that is not `Ready` for 2 checks is `host.unreachable`. A node newly set to `Drain` is `node.drained`. Swarm nodes are left out of the SSH check.
+- **One `watch` is enough:** `watch` on a single host checks all the others. It doesn't have to run on every host. Each host running it reports what it sees, because it can't tell whether another one runs `watch` too. So with `watch` on several hosts, an outage can go out once from each of them. A duplicate beats a missed outage.
+- **This host:** `watch` finds itself among the fleet's hosts by its name (`NEPFLEET_HOST`, `--host` or the machine's name), else by an address that is this machine's. In a single-host fleet, that one host is it. A host at one of this machine's addresses is never checked. When it can't tell which host it is, it checks no other host and says so on its output. Set `NEPFLEET_HOST` then. The NepFleet container's `.env` sets it.
+- **Recovery:** `host.reachable` follows a reported `host.unreachable` when the host answers again.
+- **No floods:** `host.unreachable` goes out at most once per host per 30 minutes. A flapping host's outage is held back, and so is its end. If the host is still down once the 30 minutes are over, it is reported then.
+- **Pairing:** host events carry `subject`, the name of the host they are about. `host` is the machine that saw it. Pair a recovery with its problem by fleet and `subject`. Leave `host` out of the match, since several machines may report the same host.
+- **OS updates of this host:** with `spec.updates.host: notify` or `auto` in `fleet.yaml`, `watch` checks the host's packages every 6 hours, [as the app does](host-updates.md#checking-for-pending-updates), and installs nothing. Pending updates send `host.update_pending` and a required reboot sends `host.reboot_required`, each once until they are gone. In the NepFleet container, the OS is the container's, so this check is skipped there. Run `watch` on the host for it.
 
 Uptime alerts stay in Uptime Kuma, which has its own notification integrations. NepFleet does not duplicate them.
 
