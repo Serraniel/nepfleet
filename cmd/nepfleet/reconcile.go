@@ -17,6 +17,7 @@ import (
 	"github.com/Serraniel/nepfleet/internal/deploy"
 	"github.com/Serraniel/nepfleet/internal/fleet"
 	"github.com/Serraniel/nepfleet/internal/notify"
+	"github.com/Serraniel/nepfleet/internal/template"
 )
 
 // The reconcile loop applies stacks set to apply: auto whose plan has
@@ -185,6 +186,12 @@ func (r *reconciler) once(ctx context.Context) bool {
 		stackProblems.setPlan(s.Dir, files, planProblems(e, s, err))
 		if err != nil {
 			stackProblems.setUpdate(s.Dir, files, update)
+			// A template version this NepFleet can't run: said once for
+			// all stacks that use it, not as each stack's error.
+			if nn := (*template.NeedsNewerError)(nil); errors.As(err, &nn) {
+				e.tooOldOnce(s.Spec.Template.Source, nn, r.log)
+				continue
+			}
 			r.hold(e, name, "error:"+err.Error(), notify.Event{Name: "apply.pending", Severity: notify.Warning, Stack: name,
 				Title: name + " can't be planned", Message: cleanReason(err, e.fleet.Dir)})
 			continue
@@ -243,6 +250,10 @@ func (r *reconciler) templateMove(e *env, s *fleet.Stack, synced bool) (moved bo
 		return false, "", err
 	}
 	name := s.Metadata.Name
+	if u.tooNew != nil {
+		e.tooOldOnce(s.Spec.Template.Source, u.tooNew, r.log)
+		return false, u.tooNew.Error(), nil
+	}
 	if s.Spec.Apply == "auto" && u.sameMajor && !synced {
 		fmt.Fprintf(r.log, "reconcile: %s: template %s %s → %s\n", name, s.Spec.Template.Name, u.from, u.to)
 		return true, "", e.moveTemplate(s, u, reconcileAuthor)

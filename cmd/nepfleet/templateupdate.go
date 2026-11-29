@@ -6,12 +6,15 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"go.yaml.in/yaml/v3"
 
 	"github.com/Serraniel/nepfleet/internal/fleet"
+	"github.com/Serraniel/nepfleet/internal/notify"
 	"github.com/Serraniel/nepfleet/internal/template"
 )
 
@@ -19,6 +22,8 @@ import (
 type templateUpdate struct {
 	from, to  string
 	sameMajor bool
+	// tooNew: this NepFleet can't run it. The stack stays where it is.
+	tooNew *template.NeedsNewerError
 }
 
 // newerTemplate finds a newer version of the stack's template in its
@@ -32,6 +37,14 @@ func (e *env) newerTemplate(s *fleet.Stack) (*templateUpdate, error) {
 	now := *ref
 	now.Version = "" // whatever the source has
 	tpl, _, err := e.resolver.Template(now)
+	var nn *template.NeedsNewerError
+	if errors.As(err, &nn) {
+		// Only a newer version than the stack's is an update it misses.
+		if newer, same, verr := template.NewerWithinMajor(ref.Version, nn.Version); verr == nil && newer {
+			return &templateUpdate{from: ref.Version, to: nn.Version, sameMajor: same, tooNew: nn}, nil
+		}
+		return nil, nil
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -40,6 +53,27 @@ func (e *env) newerTemplate(s *fleet.Stack) (*templateUpdate, error) {
 		return nil, err
 	}
 	return &templateUpdate{from: ref.Version, to: tpl.Spec.Version, sameMajor: same}, nil
+}
+
+// tooOldOnce says that this NepFleet is too old for a template version, once
+// per template version (and NepFleet version): not per stack that uses it,
+// nor per check, also across restarts. Stacks keep the version they have.
+func (e *env) tooOldOnce(source string, nn *template.NeedsNewerError, log io.Writer) {
+	msg := nn.Error()
+	first, err := notifiedOnce(e.stateDir, "template:"+source+"/"+nn.Name, msg)
+	if err != nil {
+		fmt.Fprintf(log, "⚠ %v\n", err)
+	}
+	if !first {
+		return
+	}
+	fmt.Fprintln(log, msg)
+	n, err := e.notifier()
+	if err != nil {
+		n = nil
+	}
+	e.emit(n, log, notify.Event{Name: "update.available", Severity: notify.Info,
+		Title: strings.TrimSpace(nn.Name+" "+nn.Version) + " needs a newer NepFleet", Message: msg})
 }
 
 // moveTemplate pins the stack to template version to in its stack.yaml,

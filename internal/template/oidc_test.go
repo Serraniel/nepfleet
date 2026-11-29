@@ -22,6 +22,7 @@ func TestOIDCValidation(t *testing.T) {
 	}
 
 	tpl.Spec.Supports.SSO = true
+	tpl.Spec.Requires = &Requires{NepFleet: ">=0.4.0"}
 	tpl.Spec.OIDC = &OIDC{Redirect: "/auth/callback", Logout: "/", Scopes: []string{"openid", "email", "groups"}}
 	if err := tpl.Validate(); err != nil {
 		t.Fatalf("valid spec.oidc rejected: %v", err)

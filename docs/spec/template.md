@@ -34,7 +34,7 @@ It writes `myapp/template.yaml` and `myapp/compose.yaml`, then lists what it gue
 - **Refused:** services that build their own image, and lowercase variables.
 - **Listed for you:** missing tags (`template validate` refuses those), the Docker socket, host paths and privileged services.
 
-`nepfleet template index <root>` prints `index.json`, the catalogue of every template under `root`: metadata, version, images and tracks, integration flags, inputs, volumes and the available migrations. Frontends use it to list and filter templates and to build the install wizard without reading every `template.yaml`. It refuses to index an invalid template.
+`nepfleet template index <root>` prints `index.json`, the catalogue of every template under `root`: metadata, version, images and tracks, integration flags, inputs, volumes, the available migrations and the NepFleet release it needs (`requires`). Frontends use it to list and filter templates and to build the install wizard without reading every `template.yaml`. It refuses to index an invalid template.
 
 ```yaml
 apiVersion: nepfleet/v1alpha1
@@ -48,6 +48,8 @@ metadata:
   homepage: https://github.com/dani-garcia/vaultwarden
 spec:
   version: 1.0.0               # template version (semver), not the app's
+  requires:
+    nepfleet: ">=0.4.0"        # the oldest NepFleet that runs it; template validate says when it's needed
   compose: compose.yaml
   images:                      # update policy per image; the tag itself lives only in compose.yaml
     - name: vaultwarden/server
@@ -96,6 +98,18 @@ spec:
 ```
 
 An empty value for an `enum`, `bool`, `int`, `hostname`, `url`, `email` or `gpu` input means unset: the default applies, or a required input is reported as missing. For `string`, `text`, `path`, `device` and `secret`, an empty value clears an optional default.
+
+## NepFleet version
+
+Templates and NepFleet are released separately, so a template source can be ahead of a NepFleet that doesn't update often. `spec.requires.nepfleet` names the oldest NepFleet release that runs the template, as `">=X.Y.Z"`.
+
+- **You don't work it out:** `template validate` knows which release brought each built-in, `generate` kind and `template.yaml` field. It fails when the template uses something newer than `requires.nepfleet` says, and tells you the value to set.
+- **Only when needed:** a template that uses nothing newer than 0.3 leaves it out, so older releases keep running it. 0.4.0 is the first release that reads `requires`; older ones refuse it as an unknown field. Validate asks for it only when the template needs 0.4.0 or newer anyway.
+- **Builds from main:** `edge` and other builds from `main` count as the next release (the minor after the last one), so templates can use what's on `main` before it's released.
+- **A NepFleet that is too old** doesn't offer the template (`GET /api/v1/templates` lists it under `needsNewer`), and stacks stay on the template version they have. Their image updates continue. It says so once per template version, as an `update.available` notification: "sure 0.2.1 needs NepFleet 0.4.0 or newer; this is 0.3.4. Update NepFleet to get it." The stack's problems show the same line.
+- **Unknown fields:** a template without `requires` that has fields NepFleet doesn't know is treated the same, as one that needs a newer NepFleet. `template validate` shows them as the YAML error, as they may be a typo.
+
+When you add a template feature to NepFleet, give it the next release in the tables of `internal/template/requires.go`; a test fails for built-ins, `generate` kinds and fields that have none.
 
 ## Web UI
 

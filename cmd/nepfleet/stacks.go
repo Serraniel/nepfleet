@@ -209,6 +209,12 @@ func (e *env) prepare(s *fleet.Stack) (*prepared, error) {
 			}
 		} else {
 			tpl, res, err = e.resolver.Template(*ref)
+			// The source moved to a template this NepFleet can't run:
+			// taking updates keeps the commit it has (reconcile says why).
+			var nn *template.NeedsNewerError
+			if errors.As(err, &nn) && old != nil && old.Source == ref.Source {
+				tpl, res, err = e.resolver.TemplateAt(*ref, old.Commit)
+			}
 		}
 		if err != nil {
 			return nil, err

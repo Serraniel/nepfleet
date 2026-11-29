@@ -35,6 +35,7 @@ spec:
   version: 1.0.0
   compose: compose.yaml
   images: [{name: nginx, track: minor}]
+  requires: {nepfleet: ">=0.4.0"}
   supports: {sso: true}
   oidc: {redirect: "/auth/${LOGIN}/callback", logout: /}
   inputs:

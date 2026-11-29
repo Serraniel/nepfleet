@@ -310,6 +310,7 @@ func TestNotifyTokenValidation(t *testing.T) {
 		t.Fatal(err)
 	}
 	base := tpl.Spec.Generate
+	tpl.Spec.Requires = &Requires{NepFleet: ">=0.4.0"}
 	tpl.Spec.Generate = append(base, Generate{Name: "ALERTS", Kind: KindNotifyToken})
 	if err := tpl.Validate(); err != nil {
 		t.Fatalf("a notify-token without length rejected: %v", err)
@@ -362,6 +363,7 @@ func TestInputHelpPerValue(t *testing.T) {
 		t.Fatal(err)
 	}
 	base := tpl.Spec.Inputs
+	tpl.Spec.Requires = &Requires{NepFleet: ">=0.4.0"}
 	provider := Input{Name: "PROVIDER", Type: "enum", Options: []string{"none", "cloudflare"}, Default: "none"}
 	token := Input{Name: "TOKEN", Type: "secret", Description: "a token", HelpFrom: "PROVIDER", Help: map[string]string{"cloudflare": "Zone → DNS → Edit"}}
 	tpl.Spec.Inputs = append(slices.Clone(base), provider, token)
@@ -396,6 +398,7 @@ func TestBcryptValidation(t *testing.T) {
 		t.Fatal(err)
 	}
 	base := tpl.Spec.Generate
+	tpl.Spec.Requires = &Requires{NepFleet: ">=0.4.0"}
 	for _, tc := range []struct {
 		g    Generate
 		want string // "" for valid

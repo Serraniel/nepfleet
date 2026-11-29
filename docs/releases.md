@@ -2,7 +2,7 @@
 
 All NepFleet repositories release the same way.
 
-- **Edge**: every push to `main` publishes `:edge` and `:sha-<7-char commit>`.
+- **Edge**: every push to `main` publishes `:edge` and `:sha-<7-char commit>`. For templates' minimum NepFleet version, an edge build counts as the next release: the minor after the one in `.release-please-manifest.json`.
 - **Releases** happen on demand. release-please keeps an open *release PR* that collects [Conventional Commits](https://www.conventionalcommits.org/). **Merging it is the release.** The merge tags `vX.Y.Z`, writes `CHANGELOG.md`, and publishes these image tags:
   - `:X.Y.Z`, `:X.Y`, `:latest` and `:sha-<commit>`;
   - `:X` as well, from 1.0 on.

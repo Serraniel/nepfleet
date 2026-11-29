@@ -20,6 +20,7 @@ import (
 	"github.com/Serraniel/nepfleet/internal/api"
 	"github.com/Serraniel/nepfleet/internal/deploy"
 	"github.com/Serraniel/nepfleet/internal/notify"
+	"github.com/Serraniel/nepfleet/internal/template"
 )
 
 // updateAction is what to do about a stack's images on this run.
@@ -157,6 +158,12 @@ func runUpdates(ctx context.Context, c common, names []string, now bool, wait ti
 		step++
 		fmt.Fprintf(stdout, "updates: step %d/%d: %s\n", step, steps, "checking "+name)
 		updates, err := e.stackUpdates(ctx, s)
+		var nn *template.NeedsNewerError
+		if errors.As(err, &nn) {
+			// Not this stack's error: said once per template version.
+			e.tooOldOnce(s.Spec.Template.Source, nn, stdout)
+			continue
+		}
 		if err != nil {
 			errs = append(errs, err)
 			continue

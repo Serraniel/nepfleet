@@ -3,6 +3,7 @@
 package source
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -10,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/Serraniel/nepfleet/internal/fleet"
+	"github.com/Serraniel/nepfleet/internal/template"
 )
 
 func run(t *testing.T, dir string, args ...string) string {
@@ -92,5 +94,31 @@ func TestTemplateAtPinnedCommit(t *testing.T) {
 	}
 	if _, _, err := r.TemplateAt(ref, strings.Repeat("ab", 20)); err == nil || !strings.Contains(err.Error(), "--update-lock") {
 		t.Errorf("unknown commit: %v", err)
+	}
+
+	// The source moves to a version this NepFleet can't run: that is what
+	// loading it says, also for a stack that pins the version it has, and
+	// the pinned commit still loads.
+	tplFile := filepath.Join(repo, "apps", "demo", "template.yaml")
+	raw, err := os.ReadFile(tplFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw = []byte(strings.Replace(string(raw), "  version: 1.1.0\n", "  version: 1.2.0\n  requires: {nepfleet: \">=99.0.0\"}\n", 1))
+	if err := os.WriteFile(tplFile, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	run(t, repo, "commit", "-qam", "three")
+	r = &Resolver{Fleet: f, Cache: filepath.Join(root, "cache")}
+	var nn *template.NeedsNewerError
+	for _, v := range []string{"", "1.1.0"} {
+		ref.Version = v
+		if _, _, err := r.Template(ref); !errors.As(err, &nn) || nn.Needs != "99.0.0" || nn.Version != "1.2.0" {
+			t.Errorf("pin %q: %v", v, err)
+		}
+	}
+	ref.Version = "1.0.0"
+	if tpl, _, err := r.TemplateAt(ref, first); err != nil || tpl.Spec.Version != "1.0.0" {
+		t.Errorf("pinned commit: %v", err)
 	}
 }
