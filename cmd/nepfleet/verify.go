@@ -27,6 +27,9 @@ type verifyReport struct {
 	Stacks []stackReport `json:"stacks"`
 	// Strays run from this state directory, but the repository has no such stack.
 	Strays []string `json:"strays,omitempty"`
+	// Errors are the integrations (Caddy, Homepage, Uptime Kuma) that
+	// couldn't be asked whether they acted on the stacks' labels.
+	Errors []string `json:"errors,omitempty"`
 }
 
 type stackReport struct {
@@ -81,16 +84,27 @@ func (e *env) verify(ctx context.Context, r deploy.Runner, names []string, o dep
 	if err != nil {
 		return nil, err
 	}
-	rep := &verifyReport{Host: e.host, CheckedAt: time.Now().UTC().Truncate(time.Second), Clean: true, Stacks: []stackReport{}}
+	rep := &verifyReport{Host: e.host, CheckedAt: time.Now().UTC().Truncate(time.Second), Stacks: []stackReport{}}
 	rep.Commit, rep.Dirty = gitRevision(e.fleetDir)
+	labels := map[string]map[string]map[string]string{}
 	for _, s := range stacks {
 		sr := stackReport{Stack: s.Metadata.Name, Mode: s.Spec.Mode}
-		if sr.Findings, err = e.verifyStack(ctx, r, s, o); err != nil {
+		if sr.Findings, labels[sr.Stack], err = e.verifyStack(ctx, r, s, o); err != nil {
 			sr.Error = err.Error()
 		}
+		rep.Stacks = append(rep.Stacks, sr)
+	}
+	asked, failed, err := e.verifyIntegrations(ctx, r, labels)
+	if err != nil {
+		return nil, err
+	}
+	rep.Errors = failed
+	rep.Clean = len(failed) == 0
+	for i := range rep.Stacks {
+		sr := &rep.Stacks[i]
+		sr.Findings = append(sr.Findings, asked[sr.Stack]...)
 		sr.Clean = sr.Error == "" && len(sr.Findings) == 0
 		rep.Clean = rep.Clean && sr.Clean
-		rep.Stacks = append(rep.Stacks, sr)
 	}
 	if len(names) > 0 {
 		return rep, nil
@@ -110,22 +124,23 @@ func (e *env) verify(ctx context.Context, r deploy.Runner, names []string, o dep
 	return rep, nil
 }
 
-func (e *env) verifyStack(ctx context.Context, r deploy.Runner, s *fleet.Stack, o deploy.VerifyOptions) ([]deploy.Finding, error) {
+// verifyStack also returns the labels of the stack's services, when it runs.
+func (e *env) verifyStack(ctx context.Context, r deploy.Runner, s *fleet.Stack, o deploy.VerifyOptions) ([]deploy.Finding, map[string]map[string]string, error) {
 	p, err := e.prepare(s)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	found, err := deploy.Verify(ctx, r, p.plan.Stack, p.plan.Mode, p.plan.Dir, p.out, p.lock.Images, o)
+	found, labels, err := deploy.Verify(ctx, r, p.plan.Stack, p.plan.Mode, p.plan.Dir, p.out, p.lock.Images, o)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if len(found) == 1 && found[0].Kind == deploy.FindingMissing && found[0].Service == "" {
-		return found, nil // nothing runs: its files don't matter
+		return found, nil, nil // nothing runs: its files and labels don't matter
 	}
 	if err := e.planSignOn(ctx, p); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return append(fileFindings(p.plan), found...), nil
+	return append(fileFindings(p.plan), found...), labels, nil
 }
 
 // fileFindings are the plan's changes. It compares images with the last
@@ -170,6 +185,9 @@ func printVerify(w io.Writer, rep *verifyReport) {
 	}
 	for _, name := range rep.Strays {
 		fmt.Fprintf(w, "✗ %s runs here, but the repository has no such stack\n", name)
+	}
+	for _, msg := range rep.Errors {
+		fmt.Fprintf(w, "✗ %s\n", msg)
 	}
 	at := "the repository"
 	if rep.Commit != "" {
