@@ -165,12 +165,18 @@ func hashes(ctx context.Context, r Runner, stack, dir string, files map[string][
 	if err != nil {
 		return nil, err
 	}
+	return parseHashes(raw), nil
+}
+
+// parseHashes reads docker compose config --hash's "service hash" lines.
+func parseHashes(raw []byte) map[string]string {
+	out := map[string]string{}
 	for _, line := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
 		if name, h, ok := strings.Cut(strings.TrimSpace(line), " "); ok {
 			out[name] = h
 		}
 	}
-	return out, nil
+	return out
 }
 
 func unionS(a, b map[string]string) map[string]bool {

@@ -60,6 +60,7 @@ Usage:
   nepfleet plan [stack...] [--json]     show what apply would change
   nepfleet adopt [stack...]             a new installation takes over what runs, restarting nothing
   nepfleet apply [stack...]             apply, health-gated, rolls back on failure; commits lock.yaml
+  nepfleet verify [stack...] [--json]   check that Docker runs what the repository says; exits 1 on any difference
   nepfleet render <stack>               print rendered files (secrets masked)
   nepfleet egress suggest <stack>       an allowlist from what a stack in egress mode log did
   nepfleet sbom [stack...] [--out DIR]what the fleet runs, as CycloneDX (--contents: inside each image, with Syft)
@@ -167,6 +168,8 @@ func run(args []string, stdout, stderr io.Writer) error {
 		return cmdPlan(args[1:], stdout, stderr)
 	case "apply":
 		return cmdApply(args[1:], stdout, stderr)
+	case "verify":
+		return cmdVerify(args[1:], stdout, stderr)
 	case "render":
 		return cmdRender(args[1:], stdout, stderr)
 	case "secret":

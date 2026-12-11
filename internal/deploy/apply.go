@@ -423,6 +423,20 @@ func compose(stack, dir string, args ...string) []string {
 		"--file", filepath.Join(dir, render.ComposeFile), "--env-file", filepath.Join(dir, render.EnvFile)}, args...)
 }
 
+// swarmConfig turns the output of docker compose config into what docker stack
+// deploy gets (which doesn't read .env, so compose interpolates first), and
+// lists the services pinned to the stack's data node.
+func swarmConfig(cfg []byte, stack string, pins map[string]string) ([]byte, []string, error) {
+	swarmCfg, err := render.ForSwarm(cfg)
+	if err != nil {
+		return nil, nil, err
+	}
+	if swarmCfg, err = render.PinImages(swarmCfg, pins); err != nil {
+		return nil, nil, err
+	}
+	return render.PinData(swarmCfg, stack)
+}
+
 // up starts the stack and waits until it is healthy. out masks secrets in the
 // logs that go into errors; the rollback passes the new version's output too,
 // whose secrets are the previous version's unless the apply changed them.
@@ -438,19 +452,11 @@ func up(ctx context.Context, r Runner, stack, mode, dir string, pins map[string]
 	}
 	// Swarm needs nothing like upCompose: render.ForSwarm turns a run-once
 	// service into a job, and docker stack deploy waits until it completed.
-	// docker stack deploy does not read .env: interpolate with compose first.
 	cfg, err := r.Run(ctx, dir, compose(stack, dir, "config", "--format", "yaml")...)
 	if err != nil {
 		return err
 	}
-	swarmCfg, err := render.ForSwarm(cfg)
-	if err != nil {
-		return err
-	}
-	if swarmCfg, err = render.PinImages(swarmCfg, pins); err != nil {
-		return err
-	}
-	swarmCfg, pinned, err := render.PinData(swarmCfg, stack)
+	swarmCfg, pinned, err := swarmConfig(cfg, stack, pins)
 	if err != nil {
 		return err
 	}
