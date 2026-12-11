@@ -35,7 +35,7 @@ func TestIntegrationLabels(t *testing.T) {
 			"kuma.host.docker_host.name":           "Docker",
 			"kuma.nepfleet.notification.name":      "NepFleet",
 			"kuma.nepfleet.notification.is_active": "true",
-		}, []string{"app", "app-db"}},
+		}, []string{"App", "Database"}},
 	} {
 		got := tc.wants(tc.labels)
 		slices.Sort(got)

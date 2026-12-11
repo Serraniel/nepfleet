@@ -106,14 +106,15 @@ func homepageTiles(labels map[string]string) []string {
 	return nil
 }
 
-// kumaMonitors are the ids of AutoKuma's labels, kuma.<id>.<type>.name.
-// AutoKuma makes other things than monitors from them too.
+// kumaMonitors are the names AutoKuma's labels give monitors:
+// kuma.<id>.<type>.name. AutoKuma makes other things than monitors from
+// them too.
 func kumaMonitors(labels map[string]string) []string {
 	var out []string
-	for k := range labels {
+	for k, v := range labels {
 		p := strings.Split(k, ".")
 		if len(p) == 4 && p[0] == "kuma" && p[3] == "name" && !slices.Contains([]string{"docker_host", "notification", "status_page", "tag"}, p[2]) {
-			out = append(out, p[1])
+			out = append(out, v)
 		}
 	}
 	return out
@@ -158,7 +159,8 @@ func askHomepage(ctx context.Context, _ *env, r deploy.Runner, s *fleet.Stack) (
 	return has, nil
 }
 
-// askKuma reads the monitors AutoKuma made, by the id it tags them with.
+// askKuma reads the names of Kuma's monitors. AutoKuma (since 1.0) keeps
+// which ones it made in its own database: they carry no tag that says so.
 func askKuma(ctx context.Context, e *env, r deploy.Runner, s *fleet.Stack) (map[string]bool, error) {
 	kumas, err := e.kumas()
 	if err != nil {
@@ -198,11 +200,7 @@ func askKuma(ctx context.Context, e *env, r deploy.Runner, s *fleet.Stack) (map[
 	}
 	has := map[string]bool{}
 	for _, m := range monitors {
-		for _, t := range m.Tags {
-			if t.Name == kuma.AutoKumaTag {
-				has[t.Value] = true
-			}
-		}
+		has[m.Name] = true
 	}
 	return has, nil
 }

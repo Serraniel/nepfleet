@@ -61,7 +61,7 @@ EOF
 git add -A && git commit -qm "add probe"
 apply vi-probe
 "$NF" verify > "$T/out" 2>&1 && fail "verify found nothing while nothing reads labels"
-for want in "web: Caddy has no route for probe.example.test" "web: Homepage has no tile Probe" "web: Uptime Kuma has no monitor vi-probe"; do
+for want in "web: Caddy has no route for probe.example.test" "web: Homepage has no tile Probe" "web: Uptime Kuma has no monitor Probe"; do
   grep -qF "$want" "$T/out" || { cat "$T/out"; fail "verify doesn't say: $want"; }
   echo "ok   found: $want"
 done
