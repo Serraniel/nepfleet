@@ -1,0 +1,28 @@
+# Soak test
+
+CI proves that a change works for a few minutes on a fresh runner. This proves that a fleet still runs as its repository says a day later, on a real host (#448).
+
+## Setup
+
+A test host (a cheap VPS or a spare machine, never one in use) with NepFleet installed and a fleet repository of at least five templates, including the system stacks `caddy`, `homepage` and `uptime-kuma`. Apply it, then wait until `nepfleet verify` is clean.
+
+## Run
+
+```sh
+test/soak/soak.sh ./soak-reports 24h 15m
+```
+
+It runs `nepfleet verify --json` every 15 minutes, keeps each report, and writes `summary.txt`. It exits 1 if any report found a difference.
+
+During the run, do each of these once, and note the time:
+
+1. Restart the NepFleet server.
+2. Reboot the host.
+3. Let neptide update a container, or start an update by hand.
+4. `nepfleet rollback <stack>` to an earlier commit.
+
+Each one may show a difference in the next report, but a later one must be clean again. A difference that stays is a bug: file it as `type:bug` with its report, and link it from #448.
+
+## For agents
+
+Before you call a fix done, run `nepfleet verify` on the test host and paste the result.

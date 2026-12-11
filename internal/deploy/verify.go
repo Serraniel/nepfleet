@@ -27,6 +27,9 @@ type Finding struct {
 	Service string `json:"service,omitempty"`
 	Kind    string `json:"kind"`
 	Detail  string `json:"detail"`
+	// Repair: Repair puts it right. Not everything that differs is wrong:
+	// see Repair.
+	Repair bool `json:"-"`
 }
 
 // Finding kinds.
@@ -204,12 +207,8 @@ func wanted(ctx context.Context, r Runner, stack, mode, dir string, out *render.
 	if err := writeFiles(tmp, out.Files, nil); err != nil {
 		return nil, nil, err
 	}
-	project := dir
-	if _, err := os.Stat(dir); err != nil {
-		project = tmp // never applied here
-	}
 	config := func(args ...string) ([]byte, error) {
-		return r.Run(ctx, tmp, append([]string{"compose", "--project-name", stack, "--project-directory", project,
+		return r.Run(ctx, tmp, append([]string{"compose", "--project-name", stack, "--project-directory", dir,
 			"--file", filepath.Join(tmp, render.ComposeFile), "--env-file", filepath.Join(tmp, render.EnvFile), "config"}, args...)...)
 	}
 	raw, err := config("--format", "yaml")
@@ -282,18 +281,21 @@ func verifyCompose(ctx context.Context, r Runner, stack string, want *wantConfig
 		have[svc] = append(have[svc], c)
 	}
 	if len(have) == 0 {
-		return []Finding{{Kind: FindingMissing, Detail: "no containers: the stack isn't running on this host"}}, nil
+		return []Finding{{Kind: FindingMissing, Detail: "no containers: the stack isn't running on this host", Repair: true}}, nil
 	}
 
 	var found []Finding
 	once := want.runOnce()
 	for _, name := range sortedKeys(want.Services) {
 		svc, cs := want.Services[name], have[name]
-		add := func(kind, format string, args ...any) {
-			f := Finding{Service: name, Kind: kind, Detail: fmt.Sprintf(format, args...)}
+		note := func(f Finding) {
+			f.Service = name
 			if !slices.Contains(found, f) { // the replicas of a service differ alike
 				found = append(found, f)
 			}
+		}
+		add := func(kind, format string, args ...any) {
+			note(Finding{Kind: kind, Detail: fmt.Sprintf(format, args...)})
 		}
 		if once[name] {
 			// Its container may be gone (docker container prune): it did its work.
@@ -302,9 +304,9 @@ func verifyCompose(ctx context.Context, r Runner, stack string, want *wantConfig
 			}
 		} else if n := svc.replicas(); len(cs) != n {
 			if len(cs) == 0 {
-				add(FindingMissing, "no container")
+				note(Finding{Kind: FindingMissing, Detail: "no container", Repair: true})
 			} else {
-				add(FindingConfig, "%d containers instead of %d", len(cs), n)
+				note(Finding{Kind: FindingConfig, Detail: fmt.Sprintf("%d containers instead of %d", len(cs), n), Repair: len(cs) < n})
 			}
 		}
 		for _, c := range cs {
@@ -319,7 +321,7 @@ func verifyCompose(ctx context.Context, r Runner, stack string, want *wantConfig
 			}
 			diffs := diffContainer(want, svc, c)
 			for _, d := range diffs {
-				add(FindingConfig, "%s", d)
+				note(Finding{Kind: FindingConfig, Detail: d, Repair: !once[name] && c.State.Status == "running"})
 			}
 			// What compose itself goes by covers every setting, but can't say
 			// which one. It also changes with some versions of compose.
@@ -465,7 +467,7 @@ func verifySwarm(ctx context.Context, r Runner, stack string, want *wantConfig) 
 		}
 	}
 	if len(replicas) == 0 {
-		return []Finding{{Kind: FindingMissing, Detail: "no services: the stack isn't deployed on this swarm"}}, nil
+		return []Finding{{Kind: FindingMissing, Detail: "no services: the stack isn't deployed on this swarm", Repair: true}}, nil
 	}
 	if raw, err = r.Run(ctx, "", append([]string{"service", "inspect"}, sortedKeys(replicas)...)...); err != nil {
 		return nil, err
@@ -494,7 +496,7 @@ func verifySwarm(ctx context.Context, r Runner, stack string, want *wantConfig) 
 		svc := want.Services[name]
 		s, ok := have[name]
 		if !ok {
-			found = append(found, Finding{Service: name, Kind: FindingMissing, Detail: "no service"})
+			found = append(found, Finding{Service: name, Kind: FindingMissing, Detail: "no service", Repair: true})
 			continue
 		}
 		if img := s.Spec.TaskTemplate.ContainerSpec.Image; !sameImage(svc.Image, img) {

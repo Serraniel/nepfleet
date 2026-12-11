@@ -768,6 +768,31 @@ func runApply(ctx context.Context, c common, names []string, o applyOptions, std
 					fmt.Fprintf(stdout, "%s: template pinned to %s; commit %s\n", name, p.plan.Template, filepath.Join(s.Dir, lock.File))
 				}
 			}
+			// The files are as the last apply left them. What runs may not be.
+			found, _, err := deploy.Verify(ctx, deploy.Docker{}, name, p.plan.Mode, p.plan.Dir, p.out, p.lock.Images, deploy.VerifyOptions{})
+			if err != nil {
+				fmt.Fprintf(stdout, "⚠ %s: can't compare it with what runs: %v\n", name, err)
+				continue
+			}
+			fix := deploy.Repairable(found)
+			if len(fix) == 0 {
+				continue
+			}
+			fmt.Fprintf(stdout, "%s: what runs differs from the repository:\n%s", name, findingLines(fix))
+			if s.Spec.Apply == "manual" && !*yes && !ask(stdout, fmt.Sprintf("Repair %s? [y/N] ", name), "y") {
+				fmt.Fprintf(stdout, "%s: skipped\n", name)
+				continue
+			}
+			if err := repairStack(ctx, p, fix, *wait); err != nil {
+				fmt.Fprintf(stdout, "%s: ✗ %v\n", name, err)
+				errs = append(errs, fmt.Errorf("%s: %w", name, err))
+				e.emit(notifier, stdout, notify.Event{Name: "apply.failed", Severity: notify.Error, Stack: name,
+					Title: "repairing " + name + " failed", Message: err.Error()})
+				continue
+			}
+			fmt.Fprintf(stdout, "%s: ✓ repaired and healthy\n", name)
+			e.emit(notifier, stdout, notify.Event{Name: "apply.succeeded", Severity: notify.Info, Stack: name,
+				Title: name + " repaired", Message: name + " didn't run as the repository says, and does again:\n" + findingLines(fix)})
 			continue
 		}
 		pins := updated
@@ -1603,7 +1628,7 @@ func (e *env) importOne(ctx context.Context, stdout io.Writer, p importer.Projec
 		if err == nil {
 			var prep *prepared
 			if prep, err = e.prepare(s); err == nil {
-				err = deploy.Adopt(prep.plan.Dir, prep.out)
+				err = deploy.Adopt(prep.plan.Dir, prep.out, nil)
 			}
 		}
 		if err != nil {
