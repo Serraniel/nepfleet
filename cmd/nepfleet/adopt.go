@@ -54,7 +54,17 @@ func (e *env) adoptStack(ctx context.Context, s *fleet.Stack, stdout io.Writer) 
 	if !running {
 		return fmt.Errorf("%s isn't running on this host: nothing to take over, so use nepfleet apply", name)
 	}
-	if err := deploy.Adopt(p.plan.Dir, p.out); err != nil {
+	if err := recordRunning(p, nil); err != nil {
+		return err
+	}
+	fmt.Fprintf(stdout, "%s: adopted; what runs now counts as applied\n", name)
+	return nil
+}
+
+// recordRunning writes NepFleet's record of a stack that already runs.
+func recordRunning(p *prepared, pins map[string]string) error {
+	name := p.stack.Metadata.Name
+	if err := deploy.Adopt(p.plan.Dir, p.out, pins); err != nil {
 		return fmt.Errorf("%s: %w", name, err)
 	}
 	if p.tpl != nil {
@@ -62,7 +72,6 @@ func (e *env) adoptStack(ctx context.Context, s *fleet.Stack, stdout io.Writer) 
 			return fmt.Errorf("%s: %w", name, err)
 		}
 	}
-	fmt.Fprintf(stdout, "%s: adopted; what runs now counts as applied\n", name)
 	return nil
 }
 

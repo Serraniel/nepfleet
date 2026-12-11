@@ -635,7 +635,8 @@ func writeManifest(dir string, files map[string][]byte, pins map[string]string, 
 // Adopt records out as already applied without touching any container: an
 // imported stack's running containers are the applied state, so the first
 // plan after an import is empty. Refuses if the stack was applied before.
-func Adopt(dir string, out *render.Output) error {
+// pins are the digests known to run; nil leaves finding them to the next apply.
+func Adopt(dir string, out *render.Output, pins map[string]string) error {
 	if m, err := readManifest(dir); err != nil {
 		return err
 	} else if m != nil {
@@ -647,7 +648,7 @@ func Adopt(dir string, out *render.Output) error {
 	if err := writeFiles(dir, out.Files, nil); err != nil {
 		return err
 	}
-	return writeManifest(dir, out.Files, nil, Options{}) // pins come from the running containers on the first apply
+	return writeManifest(dir, out.Files, pins, Options{})
 }
 
 // RecordVersion notes a template version whose files are the same as what runs:

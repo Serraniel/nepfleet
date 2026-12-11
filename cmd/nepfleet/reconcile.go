@@ -24,7 +24,8 @@ import (
 // NepFleet rendering them differently (new built-in values), or their
 // template source. Git sync applies what it pulls; this covers what no pull
 // brings. Destructive changes and migrations wait for a person, and a plan
-// that failed is not tried again until it changes.
+// that failed is not tried again until it changes. A stack whose files are
+// right is compared with what Docker runs, and repaired (drift.go).
 
 // reconcileEvery is how often the loop looks, and how long after the server
 // starts it looks first (a NepFleet update restarts the server).
@@ -200,9 +201,8 @@ func (r *reconciler) once(ctx context.Context) bool {
 			update = append(update, api.StackProblem{Kind: api.ProblemUpdateBlocked, Message: reason + ": review its plan and apply it."})
 		}
 		stackProblems.setUpdate(s.Dir, files, update)
-		// Never applied: creating a stack is a person's step.
 		if pl.First || pl.Empty() {
-			r.release(name)
+			r.drift(ctx, e, s, p)
 			continue
 		}
 		key := planKey(pl)
