@@ -4,6 +4,7 @@ package deploy
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -142,10 +143,7 @@ func (c *wantConfig) runOnce() map[string]bool {
 func (c *wantConfig) networkNames(s wantService) []string {
 	var out []string
 	for n := range s.Networks {
-		if real := c.Networks[n].Name; real != "" {
-			n = real
-		}
-		out = append(out, n)
+		out = append(out, cmp.Or(c.Networks[n].Name, n))
 	}
 	slices.Sort(out)
 	return out
@@ -158,11 +156,7 @@ func (c *wantConfig) mounts(s wantService) map[string]string {
 	for _, v := range s.Volumes {
 		switch v.Type {
 		case "volume":
-			name := v.Source
-			if real := c.Volumes[v.Source].Name; real != "" {
-				name = real
-			}
-			out[filepath.Clean(v.Target)] = name
+			out[filepath.Clean(v.Target)] = cmp.Or(c.Volumes[v.Source].Name, v.Source)
 		case "bind":
 			out[filepath.Clean(v.Target)] = ""
 		}
