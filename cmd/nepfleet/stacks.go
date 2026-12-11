@@ -262,7 +262,7 @@ func (e *env) prepare(s *fleet.Stack) (*prepared, error) {
 		return nil, fmt.Errorf("%s: %w", s.Metadata.Name, err)
 	}
 	out, err := render.Render(render.Input{Fleet: e.fleet, Stack: s, Template: tpl, Secrets: sec, Refs: refs, RefSecret: refSecret,
-		NoBackupVolumes: noBackup, StoragePasswords: storagePw, Host: host, RenderGID: doctor.RenderGID("/"), DockerGID: doctor.DockerGID("/"), APIURL: servedAPIURL, MailPassword: mailPw,
+		NoBackupVolumes: noBackup, StoragePasswords: storagePw, Host: host, HostName: e.targetHost(s.Spec.Target), RenderGID: doctor.RenderGID("/"), DockerGID: doctor.DockerGID("/"), APIURL: servedAPIURL, MailPassword: mailPw,
 		OIDC: oidc})
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", s.Metadata.Name, err)
