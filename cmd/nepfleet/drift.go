@@ -59,7 +59,7 @@ func (r *reconciler) drift(ctx context.Context, e *env, s *fleet.Stack, p *prepa
 		return
 	}
 	if pl.First {
-		r.unrecorded(ctx, e, p, found)
+		r.unrecorded(e, p, found)
 		return
 	}
 	fix := deploy.Repairable(found)
@@ -98,7 +98,7 @@ func (r *reconciler) drift(ctx context.Context, e *env, s *fleet.Stack, p *prepa
 // unrecorded handles a stack this installation has no record of applying.
 // Never applied: creating a stack is a person's step. But when it runs, the
 // record was lost, and without one the loop would ignore the stack for good.
-func (r *reconciler) unrecorded(ctx context.Context, e *env, p *prepared, found []deploy.Finding) {
+func (r *reconciler) unrecorded(e *env, p *prepared, found []deploy.Finding) {
 	name := p.plan.Stack
 	if len(found) == 1 && found[0].Kind == deploy.FindingMissing && found[0].Service == "" {
 		r.release(name)
