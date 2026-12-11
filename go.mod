@@ -4,7 +4,7 @@ go 1.27.4
 
 require (
 	charm.land/bubbletea/v2 v2.2.0
-	github.com/Serraniel/neptide v0.2.1-0.20261211205354-650ce3e4e703
+	github.com/Serraniel/neptide v0.2.1-0.20261211210104-9838f5eabd77
 	github.com/coreos/go-oidc/v3 v3.22.0
 	github.com/descope/virtualwebauthn v1.0.5
 	github.com/go-jose/go-jose/v4 v4.1.9
