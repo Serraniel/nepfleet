@@ -97,6 +97,8 @@ jobs:
       - run: go build -o /tmp/nepfleet ./cmd/nepfleet
       - name: Apply, health-gated rollback, git rollback
         run: test/integration/e2e.sh /tmp/nepfleet templates
+      - name: Verify finds every change made behind NepFleet's back
+        run: test/integration/verify.sh /tmp/nepfleet
       - name: Uptime Kuma client against a real Uptime Kuma 2
         run: test/integration/kuma.sh
       - name: Import a running Compose project without recreating it
