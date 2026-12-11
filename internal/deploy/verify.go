@@ -37,6 +37,9 @@ const (
 	FindingConfig  = "config"  // environment, labels, networks, volumes, ports, …
 	FindingFile    = "file"    // a rendered file differs from the one in place
 	FindingHealth  = "health"  // down, unhealthy, or restarting too often
+	// FindingIntegration is a route, monitor or dashboard tile that the
+	// labels ask for and the service reading them doesn't have.
+	FindingIntegration = "integration"
 )
 
 // VerifyOptions tune Verify.
@@ -168,15 +171,38 @@ func (c *wantConfig) mounts(s wantService) map[string]string {
 // it doesn't take the last apply's files or manifest for the state of the
 // stack: a container removed, replaced or changed since shows up here. It
 // only reads. dir is the stack's working directory, which relative paths in
-// the compose file refer to.
-func Verify(ctx context.Context, r Runner, stack, mode, dir string, out *render.Output, pins map[string]string, o VerifyOptions) ([]Finding, error) {
+// the compose file refer to. labels are what each service's labels should be,
+// where Caddy, Homepage and AutoKuma read them.
+func Verify(ctx context.Context, r Runner, stack, mode, dir string, out *render.Output, pins map[string]string, o VerifyOptions) (found []Finding, labels map[string]map[string]string, err error) {
+	want, hashes, err := wanted(ctx, r, stack, mode, dir, out, pins)
+	if err != nil {
+		return nil, nil, err
+	}
+	labels = map[string]map[string]string{}
+	for name, s := range want.Services {
+		labels[name] = s.Labels
+		if mode == "swarm" {
+			labels[name] = s.Deploy.Labels
+		}
+	}
+	if mode == "swarm" {
+		found, err = verifySwarm(ctx, r, stack, want)
+	} else {
+		found, err = verifyCompose(ctx, r, stack, want, hashes, pins, o)
+	}
+	return found, labels, err
+}
+
+// wanted is the rendered stack as compose reads it, with compose's hash of
+// each service (not for swarm).
+func wanted(ctx context.Context, r Runner, stack, mode, dir string, out *render.Output, pins map[string]string) (*wantConfig, map[string]string, error) {
 	tmp, err := os.MkdirTemp("", "nepfleet-verify-")
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer func() { _ = os.RemoveAll(tmp) }() // 0700: rendered env files hold secrets
 	if err := writeFiles(tmp, out.Files, nil); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	project := dir
 	if _, err := os.Stat(dir); err != nil {
@@ -188,27 +214,24 @@ func Verify(ctx context.Context, r Runner, stack, mode, dir string, out *render.
 	}
 	raw, err := config("--format", "yaml")
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if mode == "swarm" {
 		if raw, _, err = swarmConfig(raw, stack, pins); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		want, err := parseWant(raw)
-		if err != nil {
-			return nil, err
-		}
-		return verifySwarm(ctx, r, stack, want)
+		return want, nil, err
 	}
 	want, err := parseWant(raw)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	rawHashes, err := config("--hash", "*")
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return verifyCompose(ctx, r, stack, want, parseHashes(rawHashes), pins, o)
+	return want, parseHashes(rawHashes), nil
 }
 
 // haveContainer is the part of docker inspect's output that Verify compares.

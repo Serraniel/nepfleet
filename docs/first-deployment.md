@@ -161,7 +161,7 @@ git push
 | Update images | `nepfleet plan --update-lock`, then `nepfleet apply --update-lock` |
 | Check secrets before pushing | `nepfleet secret check` (also enforced by the pre-commit hook) |
 
-`plan` compares the repository with the files of the last apply. `verify` asks Docker instead: it reports missing and extra services, images other than the pinned digests, settings that differ, files changed by hand, containers that are down, unhealthy or restarted more than `--max-restarts` times (5), and stacks that run although the repository no longer has them. It changes nothing, and names the variables that differ without their values. It compares the labels Caddy, Homepage and Uptime Kuma read, but doesn't ask those services whether they acted on them.
+`plan` compares the repository with the files of the last apply. `verify` asks Docker instead: it reports missing and extra services, images other than the pinned digests, settings that differ, files changed by hand, containers that are down, unhealthy or restarted more than `--max-restarts` times (5), and stacks that run although the repository no longer has them. It changes nothing, and names the variables that differ without their values. It also asks the fleet's Caddy, Homepage and Uptime Kuma stacks on this host whether they have the routes, tiles and monitors the labels ask for. After an apply, give them a minute.
 
 ## Known limits of this version
 

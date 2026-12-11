@@ -1,0 +1,259 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"net/url"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/Serraniel/neptide/pkg/kuma"
+
+	"github.com/Serraniel/nepfleet/internal/deploy"
+	"github.com/Serraniel/nepfleet/internal/fleet"
+)
+
+// integration is a service that acts on other stacks' labels: Caddy,
+// Homepage or Uptime Kuma, when the fleet runs it on this host.
+type integration struct {
+	template string
+	// wants are the names service labels ask it for.
+	wants func(labels map[string]string) []string
+	// has are the names it knows.
+	has func(ctx context.Context, e *env, r deploy.Runner, s *fleet.Stack) (map[string]bool, error)
+	// missing says that it doesn't have a name.
+	missing string
+}
+
+var integrations = []integration{
+	{"caddy", caddyHosts, askCaddy, "Caddy has no route for %s"},
+	{"homepage", homepageTiles, askHomepage, "Homepage has no tile %s"},
+	{"uptime-kuma", kumaMonitors, askKuma, "Uptime Kuma has no monitor %s"},
+}
+
+// verifyIntegrations asks each integration stack of this host for what the
+// stacks' labels ask of it. labels are each stack's, per service.
+func (e *env) verifyIntegrations(ctx context.Context, r deploy.Runner, labels map[string]map[string]map[string]string) (map[string][]deploy.Finding, []string, error) {
+	all, err := e.fleet.Stacks()
+	if err != nil {
+		return nil, nil, err
+	}
+	found := map[string][]deploy.Finding{}
+	var failed []string
+	for _, in := range integrations {
+		for _, s := range all {
+			t := s.Spec.Template
+			if t == nil || t.Name != in.template || (s.Spec.Target != e.host && s.Spec.Target != "local") {
+				continue
+			}
+			actx, cancel := context.WithTimeout(ctx, 30*time.Second)
+			has, err := in.has(actx, e, r, s)
+			cancel()
+			if err != nil {
+				failed = append(failed, fmt.Sprintf("%s can't be asked what it knows: %v", s.Metadata.Name, err))
+				continue
+			}
+			for stack, services := range labels {
+				for service, l := range services {
+					for _, name := range in.wants(l) {
+						if !has[name] {
+							found[stack] = append(found[stack], deploy.Finding{Service: service, Kind: deploy.FindingIntegration, Detail: fmt.Sprintf(in.missing, name)})
+						}
+					}
+				}
+			}
+		}
+	}
+	for _, f := range found {
+		slices.SortFunc(f, func(a, b deploy.Finding) int { return strings.Compare(a.Service+a.Detail, b.Service+b.Detail) })
+	}
+	return found, failed, nil
+}
+
+// caddyHosts are the host names of caddy-docker-proxy's site labels: caddy,
+// caddy_0, …. A snippet, a placeholder or an address without a name is none.
+func caddyHosts(labels map[string]string) []string {
+	var out []string
+	for k, v := range labels {
+		if n, ok := strings.CutPrefix(k, "caddy"); !ok || strings.Contains(n, ".") || (n != "" && n[0] != '_') {
+			continue
+		}
+		for _, addr := range strings.FieldsFunc(v, func(r rune) bool { return r == ' ' || r == ',' }) {
+			if strings.ContainsAny(addr, "(){}") {
+				continue
+			}
+			if !strings.Contains(addr, "://") {
+				addr = "//" + addr
+			}
+			if u, err := url.Parse(addr); err == nil && u.Hostname() != "" {
+				out = append(out, strings.ToLower(u.Hostname()))
+			}
+		}
+	}
+	return out
+}
+
+func homepageTiles(labels map[string]string) []string {
+	if n := labels["homepage.name"]; n != "" && labels["homepage.group"] != "" {
+		return []string{n}
+	}
+	return nil
+}
+
+// kumaMonitors are the ids of AutoKuma's labels, kuma.<id>.<type>.name.
+// AutoKuma makes other things than monitors from them too.
+func kumaMonitors(labels map[string]string) []string {
+	var out []string
+	for k := range labels {
+		p := strings.Split(k, ".")
+		if len(p) == 4 && p[0] == "kuma" && p[3] == "name" && !slices.Contains([]string{"docker_host", "notification", "status_page", "tag"}, p[2]) {
+			out = append(out, p[1])
+		}
+	}
+	return out
+}
+
+// askCaddy reads the host names in the configuration Caddy runs, from its
+// admin API, which only answers inside the container.
+func askCaddy(ctx context.Context, _ *env, r deploy.Runner, s *fleet.Stack) (map[string]bool, error) {
+	var cfg any
+	if err := getInside(ctx, r, s, "caddy", "http://127.0.0.1:2019/config/", &cfg); err != nil {
+		return nil, err
+	}
+	has := map[string]bool{}
+	collect(cfg, "host", func(v any) {
+		names, _ := v.([]any)
+		for _, n := range names {
+			if h, ok := n.(string); ok {
+				has[strings.ToLower(h)] = true
+			}
+		}
+	})
+	return has, nil
+}
+
+// askHomepage reads the names of the services on the dashboard.
+func askHomepage(ctx context.Context, _ *env, r deploy.Runner, s *fleet.Stack) (map[string]bool, error) {
+	var groups any
+	if err := getInside(ctx, r, s, "homepage", "http://127.0.0.1:3000/api/services", &groups); err != nil {
+		return nil, err
+	}
+	has := map[string]bool{}
+	collect(groups, "services", func(v any) {
+		services, _ := v.([]any)
+		for _, s := range services {
+			if m, ok := s.(map[string]any); ok {
+				if n, ok := m["name"].(string); ok {
+					has[n] = true
+				}
+			}
+		}
+	})
+	return has, nil
+}
+
+// askKuma reads the monitors AutoKuma made, by the id it tags them with.
+func askKuma(ctx context.Context, e *env, r deploy.Runner, s *fleet.Stack) (map[string]bool, error) {
+	kumas, err := e.kumas()
+	if err != nil {
+		return nil, err
+	}
+	i := slices.IndexFunc(kumas, func(k kumaInstance) bool { return k.Name == s.Metadata.Name })
+	if i < 0 {
+		return nil, errors.New("no credentials for it")
+	}
+	k := kumas[i]
+	c, err := kuma.Login(ctx, k.URL, k.Username, k.password, nil)
+	var dns *net.DNSError
+	if errors.As(err, &dns) {
+		// Its name only resolves for containers on its network. From the host
+		// itself, its address works.
+		id, aerr := containerOf(ctx, r, s, "uptime-kuma")
+		if aerr != nil {
+			return nil, aerr
+		}
+		raw, aerr := r.Run(ctx, "", "inspect", "--format", "{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}", id)
+		if aerr != nil {
+			return nil, aerr
+		}
+		for _, ip := range strings.Fields(string(raw)) {
+			if c, err = kuma.Login(ctx, "http://"+net.JoinHostPort(ip, "3001"), k.Username, k.password, nil); err == nil {
+				break
+			}
+		}
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer c.Close()
+	monitors, err := c.Monitors(ctx)
+	if err != nil {
+		return nil, err
+	}
+	has := map[string]bool{}
+	for _, m := range monitors {
+		for _, t := range m.Tags {
+			if t.Name == kuma.AutoKumaTag {
+				has[t.Value] = true
+			}
+		}
+	}
+	return has, nil
+}
+
+// getInside fetches a URL from inside the container of a stack's service.
+func getInside(ctx context.Context, r deploy.Runner, s *fleet.Stack, service, from string, into any) error {
+	id, err := containerOf(ctx, r, s, service)
+	if err != nil {
+		return err
+	}
+	raw, err := r.Run(ctx, "", "exec", id, "wget", "-q", "-O-", from)
+	if err != nil {
+		return err
+	}
+	if err := json.Unmarshal(raw, into); err != nil {
+		return fmt.Errorf("reading %s: %w", from, err)
+	}
+	return nil
+}
+
+// containerOf is a running container of a stack's service on this machine.
+func containerOf(ctx context.Context, r deploy.Runner, s *fleet.Stack, service string) (string, error) {
+	name := s.Metadata.Name
+	args := []string{"ps", "--quiet", "--filter", "label=com.docker.compose.project=" + name, "--filter", "label=com.docker.compose.service=" + service}
+	if s.Spec.Mode == "swarm" {
+		args = []string{"ps", "--quiet", "--filter", "label=com.docker.swarm.service.name=" + name + "_" + service}
+	}
+	raw, err := r.Run(ctx, "", args...)
+	if err != nil {
+		return "", err
+	}
+	ids := strings.Fields(string(raw))
+	if len(ids) == 0 {
+		return "", fmt.Errorf("no container of %s runs on this machine", service)
+	}
+	return ids[0], nil
+}
+
+// collect calls f with every value under key, at any depth of decoded JSON.
+func collect(v any, key string, f func(any)) {
+	switch v := v.(type) {
+	case map[string]any:
+		for k, child := range v {
+			if k == key {
+				f(child)
+			}
+			collect(child, key, f)
+		}
+	case []any:
+		for _, child := range v {
+			collect(child, key, f)
+		}
+	}
+}

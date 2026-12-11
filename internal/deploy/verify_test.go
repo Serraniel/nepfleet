@@ -74,9 +74,12 @@ volumes:
 func verifyFindings(t *testing.T, mode string, answers map[string]string, pins map[string]string) []string {
 	t.Helper()
 	out := &render.Output{Files: map[string][]byte{render.ComposeFile: []byte("services: {}\n"), render.EnvFile: nil}}
-	found, err := Verify(context.Background(), &verifyRunner{t, answers}, "app", mode, t.TempDir(), out, pins, VerifyOptions{MaxRestarts: 5})
+	found, labels, err := Verify(context.Background(), &verifyRunner{t, answers}, "app", mode, t.TempDir(), out, pins, VerifyOptions{MaxRestarts: 5})
 	if err != nil {
 		t.Fatal(err)
+	}
+	if labels["web"]["caddy"] != "app.example.org" {
+		t.Errorf("labels of web: %v", labels["web"])
 	}
 	var got []string
 	for _, f := range found {
