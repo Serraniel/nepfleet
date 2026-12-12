@@ -60,7 +60,7 @@ func TestWithKumaTag(t *testing.T) {
 		}
 	}
 	web := doc.Services["web"].Labels
-	if web["kuma.nepfleet.tag.name"] != "nepfleet" || web["kuma.nepfleet.tag.color"] == "" {
+	if web["kuma.nepfleet-id.tag.name"] != "nepfleet-id" || web["kuma.nepfleet-id.tag.color"] == "" {
 		t.Errorf("the tag isn't defined: %v", web)
 	}
 	if !strings.Contains(web["kuma.api.keyword.tag_names"], `"team"`) {
@@ -69,7 +69,7 @@ func TestWithKumaTag(t *testing.T) {
 	if _, ok := web["kuma.alerts.notification.tag_names"]; ok {
 		t.Error("a notification got a tag")
 	}
-	if _, ok := doc.Services["plain"].Labels["kuma.nepfleet.tag.name"]; ok {
+	if _, ok := doc.Services["plain"].Labels["kuma.nepfleet-id.tag.name"]; ok {
 		t.Error("a service without monitors got the tag")
 	}
 	if !strings.Contains(string(out), "# pinned") {
