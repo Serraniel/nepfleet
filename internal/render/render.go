@@ -42,6 +42,9 @@ type Input struct {
 	NoBackupVolumes []string
 	// Host is the stack's target host (address for port access).
 	Host *fleet.Host
+	// HostName is the name of the stack's target host, for the tag that
+	// tells its Uptime Kuma monitors from other hosts' (WithKumaTag).
+	HostName string
 	// StoragePasswords are the passwords of fleet.yaml spec.storage entries
 	// (from fleet.secret.yaml), by storage name.
 	StoragePasswords map[string]string
@@ -200,6 +203,9 @@ func Render(in Input) (*Output, error) {
 		return nil, fmt.Errorf("compose file: %w", err)
 	}
 	if compose, err = enforceEgress(compose, in, env); err != nil {
+		return nil, fmt.Errorf("compose file: %w", err)
+	}
+	if compose, err = WithKumaTag(compose, in.HostName, in.Stack.Metadata.Name); err != nil {
 		return nil, fmt.Errorf("compose file: %w", err)
 	}
 	if l := fleet.EffectiveLogging(in.Fleet, in.Stack); l != nil {

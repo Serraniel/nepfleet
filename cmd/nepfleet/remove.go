@@ -1030,12 +1030,10 @@ func (e *env) removeSignOn(ctx context.Context, so *signOnPlanned) (bool, error)
 }
 
 // monitorsLeft waits up to wait for AutoKuma to delete the monitors of refs
-// (by its tag) in every Kuma, and names those still there.
+// in every Kuma, and names those still there. They are found as for
+// maintenance windows (kuma.Match): by NepFleet's tag, else by a name only
+// one untagged monitor has; an ambiguous one isn't waited for.
 func monitorsLeft(ctx context.Context, kumas []kumaInstance, refs []kuma.MonitorRef, wait time.Duration) ([]string, error) {
-	ids := map[string]bool{}
-	for _, r := range refs {
-		ids[r.ID] = true
-	}
 	deadline := time.Now().Add(wait)
 	for {
 		var left []string
@@ -1055,11 +1053,10 @@ func monitorsLeft(ctx context.Context, kumas []kumaInstance, refs []kuma.Monitor
 				errs = append(errs, fmt.Errorf("%s: %w", k.Name, err))
 				continue
 			}
+			ids, _ := kuma.Match(ms, refs)
 			for _, m := range ms {
-				for _, t := range m.Tags {
-					if t.Name == kuma.AutoKumaTag && ids[t.Value] {
-						left = append(left, m.Name+" in "+k.Name)
-					}
+				if slices.Contains(ids, m.ID) {
+					left = append(left, m.Name+" in "+k.Name)
 				}
 			}
 		}
