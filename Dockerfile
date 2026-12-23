@@ -12,7 +12,7 @@ RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH \
 
 # NepFleet drives the Docker and Compose CLIs instead of re-implementing them,
 # and git for the fleet repository, so the runtime image ships all three.
-FROM alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
+FROM alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
 RUN apk add --no-cache ca-certificates git openssh-client docker-cli docker-cli-compose age sops gpg gnupg-gpgconf \
  && adduser -D -u 65532 nepfleet
 COPY --from=build /out/nepfleet /usr/local/bin/nepfleet
