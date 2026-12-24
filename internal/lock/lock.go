@@ -41,13 +41,19 @@ type TemplatePin struct {
 
 // Load reads dir/lock.yaml; a missing file is an empty lock.
 func Load(dir string) (*Lock, error) {
-	l := &Lock{Images: map[string]string{}}
 	raw, err := os.ReadFile(filepath.Join(dir, File))
 	if errors.Is(err, os.ErrNotExist) {
-		return l, nil
+		return &Lock{Images: map[string]string{}}, nil
 	} else if err != nil {
 		return nil, err
 	}
+	return Parse(raw, dir)
+}
+
+// Parse reads a lock.yaml's content, such as an older commit's. dir is for
+// errors.
+func Parse(raw []byte, dir string) (*Lock, error) {
+	l := &Lock{Images: map[string]string{}}
 	if err := yaml.Unmarshal(raw, l); err != nil {
 		return nil, fmt.Errorf("%s: %w", filepath.Join(dir, File), err)
 	}
