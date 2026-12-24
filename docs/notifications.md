@@ -43,6 +43,7 @@ Each channel's last send attempt is kept in `<state>/notify/deliveries.json`: wh
 | `apply.succeeded` / `apply.failed` / `apply.rolled_back` | info / error / warning | yes |
 | `apply.pending` | warning | yes |
 | `update.available` / `update.applied` | info | yes |
+| `backup.dump_failed` | warning | yes |
 | `container.crashed` / `container.crash_loop` (3 crashes in 10 minutes) | warning / error | yes, by `watch` |
 | `container.oom` / `container.unhealthy` | error / warning | yes, by `watch` |
 | `container.recovered` (ran 10 minutes after a crash, crash loop or OOM kill) / `container.healthy` (passes its health check after `container.unhealthy`) | info | yes, by `watch` |

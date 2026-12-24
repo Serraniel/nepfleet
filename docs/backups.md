@@ -7,6 +7,12 @@
 - **Where to:** a local folder, and optionally an SSH/SFTP target such as a Hetzner Storage Box, kept for `RETENTION_DAYS`.
 - **Consistent databases:** services labelled `docker-volume-backup.stop-during-backup: "true"` are stopped for the copy, which the templates do for their databases.
 
+- **Dumps besides the copies:** NepFleet writes a logical dump of every database whose service has the label `nepfleet.dump: postgres`, `mariadb` or `mysql` to the volume `nepfleet-dumps`, as `<stack>/<service>.sql`, so the next backup has it too. Unlike the volume copy, a dump also loads into a newer major version. The dump runs while the database is up.
+  - `nepfleet serve` does it daily at 02:30, half an hour before the default backup; `--dump-at` sets another time, in the server's time zone. `nepfleet dump [stack...]` does it now.
+  - A dump that fails leaves the last one in place and sends `backup.dump_failed`.
+  - Only the newest dump is kept there; older ones are in the archives.
+  - Without a root password, MariaDB and MySQL dump only the image's own database.
+
 Run one per host: `nepfleet enable backups backup-nas --target nas`.
 
 ## Restore
@@ -29,5 +35,16 @@ nepfleet restore immich --archive … --volume db        # only the database vol
 If a step fails or you press Ctrl-C, the stack stays stopped and NepFleet names the volumes already restored and the safety copies. Once the stack works, remove the copies with the `docker volume rm …` line NepFleet prints.
 
 The archive a [removal](removing.md) takes before it removes a stack restores the same way, once `nepfleet rollback` has brought the stack back.
+
+### Loading a dump
+
+By hand for now, into an empty database (a new volume), with the app stopped:
+
+```sh
+docker run --rm -v nepfleet-dumps:/dumps:ro alpine cat /dumps/forgejo/db.sql | docker exec -i forgejo-db-1 psql -U forgejo -d postgres
+docker run --rm -v nepfleet-dumps:/dumps:ro alpine cat /dumps/bookstack/db.sql | docker exec -i bookstack-db-1 sh -c 'mariadb -u root -p"$MARIADB_ROOT_PASSWORD"'
+```
+
+Postgres says that the user exists already; that is expected. The dump sets the passwords it was taken with.
 
 Restore runs on the host where the stack's volumes are. The app can do it too (a stack's page, **Restore from a backup**): it lists the archives of the host's volume-backup folder, asks for the stack's name, and runs the same steps as a job. Swarm stacks aren't supported yet: scale the service to 0 and restore on the node that holds the volume.
