@@ -599,6 +599,7 @@ func serve(args []string, stderr io.Writer) error {
 			return out.(*api.StackEgress), nil
 		},
 		Containers: func(ctx context.Context, stack string) ([]api.Container, error) { return containersAPI(ctx, c, stack) },
+		Verify:     func(ctx context.Context, stack string) (*api.StackVerify, error) { return verifyAPI(ctx, c, stack) },
 		FollowLogs: func(ctx context.Context, stack, container string, lines int, out io.Writer) error {
 			return followLogsAPI(ctx, c, stack, container, lines, out)
 		},

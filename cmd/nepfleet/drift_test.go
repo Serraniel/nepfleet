@@ -5,12 +5,14 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/Serraniel/nepfleet/internal/api"
 	"github.com/Serraniel/nepfleet/internal/deploy"
 )
 
@@ -62,6 +64,26 @@ func TestReconcileDrift(t *testing.T) {
 	}
 	apply()
 	side := id("side")
+	// The API says what nepfleet verify does.
+	verify := func() *api.StackVerify {
+		t.Helper()
+		v, err := verifyAPI(ctx, c, "web")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	if v := verify(); !v.Clean || len(v.Findings) != 0 || v.Commit == "" {
+		t.Errorf("after an apply: %+v", v)
+	}
+	docker("stop", "-t", "0", side)
+	if v := verify(); v.Clean || len(v.Findings) != 1 || v.Findings[0].Service != "side" || v.Findings[0].Kind != deploy.FindingHealth {
+		t.Errorf("a stopped container: %+v", v)
+	}
+	docker("start", side)
+	if _, err := verifyAPI(ctx, c, "nope"); !errors.Is(err, api.ErrNotFound) {
+		t.Errorf("an unknown stack: %v", err)
+	}
 
 	// A removed container comes back in the second round.
 	docker("rm", "-f", id("web"))
