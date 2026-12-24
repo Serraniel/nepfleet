@@ -342,6 +342,81 @@ paths:
         "400": { description: lines is out of range }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "404": { $ref: "#/components/responses/NotFound" }
+  /api/v1/stacks/{name}/containers/{container}/inspect:
+    get:
+      tags: [stacks]
+      operationId: inspectContainer
+      summary: Why a container is as it is
+      description: >-
+        Exit code, OOM kill, start error, the last health check runs, command,
+        mounts, networks, ports and current usage. Environment variables by name
+        only. The edit scope, as for logs. Compose stacks only.
+      parameters:
+        - { $ref: "#/components/parameters/StackName" }
+        - { name: container, in: path, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: The container
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ContainerDetails" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422": { description: A swarm stack }
+  /api/v1/stacks/{name}/containers/{container}/exec:
+    post:
+      tags: [stacks]
+      operationId: execInContainer
+      summary: Run a command in a running container
+      description: >-
+        Off unless the server runs with --allow-exec. No shell is added and there
+        is no stdin. At most 8 at once. People need a recent verification.
+        Compose stacks only.
+      parameters:
+        - { $ref: "#/components/parameters/StackName" }
+        - { name: container, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ExecRequest" }
+      responses:
+        "200":
+          description: It ran; see exitCode
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ExecResult" }
+        "400": { description: No command, or the timeout is out of range }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { description: "Off on this server, or a person has to verify first" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422": { description: A swarm stack }
+        "503": { description: Too many commands run at once }
+  /api/v1/mcp:
+    post:
+      tags: [server]
+      operationId: mcp
+      summary: Model Context Protocol, for AI agents
+      description: >-
+        MCP's streamable HTTP transport, stateless, answering JSON. Off unless the
+        server runs with --mcp. API tokens only, no sessions; the tools offered
+        depend on the token's scope. See docs/mcp.md.
+      security:
+        - token: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, description: A JSON-RPC 2.0 message }
+      responses:
+        "200":
+          description: The JSON-RPC answer
+          content:
+            application/json:
+              schema: { type: object }
+        "202": { description: A notification was taken }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { description: MCP is off on this server }
   /api/v1/stacks/{name}/services/{service}/{action}:
     post:
       tags: [stacks]
@@ -2101,6 +2176,76 @@ components:
         status: { type: string }
         configFiles: { type: array, items: { type: string } }
         stack: { type: boolean, description: A stack of that name exists already }
+    ContainerDetails:
+      type: object
+      required: [name, service, image, imageId, state, exitCode, oomKilled, restarts, command, env, healthLog, mounts, networks, ports, memoryLimit]
+      properties:
+        name: { type: string }
+        service: { type: string }
+        image: { type: string }
+        imageId: { type: string }
+        state: { type: string }
+        exitCode: { type: integer }
+        oomKilled: { type: boolean }
+        error: { type: string, description: Why Docker couldn't start it }
+        started: { type: string, format: date-time }
+        finished: { type: string, format: date-time }
+        restarts: { type: integer }
+        restartPolicy: { type: string }
+        user: { type: string }
+        command: { type: array, items: { type: string } }
+        env: { type: array, items: { type: string }, description: "Names only, never values" }
+        health: { type: string }
+        healthLog: { type: array, items: { $ref: "#/components/schemas/HealthRun" } }
+        mounts: { type: array, items: { $ref: "#/components/schemas/ContainerMount" } }
+        networks: { type: array, items: { $ref: "#/components/schemas/ContainerNet" } }
+        ports: { type: array, items: { type: string } }
+        memoryLimit: { type: integer, description: "Bytes; 0: none" }
+        usage: { $ref: "#/components/schemas/ContainerUsage" }
+    HealthRun:
+      type: object
+      required: [start, exitCode, output]
+      properties:
+        start: { type: string }
+        exitCode: { type: integer }
+        output: { type: string }
+    ContainerMount:
+      type: object
+      required: [type, source, destination, readOnly]
+      properties:
+        type: { type: string }
+        source: { type: string }
+        destination: { type: string }
+        readOnly: { type: boolean }
+    ContainerNet:
+      type: object
+      required: [name, aliases]
+      properties:
+        name: { type: string }
+        ip: { type: string }
+        aliases: { type: array, items: { type: string } }
+    ContainerUsage:
+      type: object
+      required: [cpu, memory, netIO, blockIO, processes]
+      properties:
+        cpu: { type: string }
+        memory: { type: string }
+        netIO: { type: string }
+        blockIO: { type: string }
+        processes: { type: string }
+    ExecRequest:
+      type: object
+      required: [command]
+      properties:
+        command: { type: array, items: { type: string }, minItems: 1, maxItems: 100 }
+        timeout: { type: integer, minimum: 1, maximum: 90, default: 30, description: Seconds }
+    ExecResult:
+      type: object
+      required: [exitCode, output, timedOut]
+      properties:
+        exitCode: { type: integer }
+        output: { type: string, description: "stdout and stderr, at most 1 MB" }
+        timedOut: { type: boolean, description: "NepFleet stopped waiting; the command may still run in the container" }
     ImportCompose:
       type: object
       required: [project]

@@ -70,6 +70,11 @@ func envOr(k, def string) string {
 	return def
 }
 
+// envBool reads a switch from the environment: 1, true or yes, in any case.
+func envBool(k string) bool {
+	return slices.Contains([]string{"1", "true", "yes"}, strings.ToLower(os.Getenv(k)))
+}
+
 func defaultState() string {
 	if os.Geteuid() == 0 {
 		return "/var/lib/nepfleet"

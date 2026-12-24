@@ -169,6 +169,12 @@ type Options struct {
 	Logs LogsFunc
 	// FollowLogs streams one of a stack's containers' output as it comes.
 	FollowLogs FollowLogsFunc
+	// Inspect describes one of a stack's containers, to debug it.
+	Inspect InspectFunc
+	// Exec runs a command in one of a stack's containers (nil: not allowed).
+	Exec ExecFunc
+	// MCP serves the Model Context Protocol at /api/v1/mcp, for AI agents.
+	MCP bool
 	// Maintenance lists the maintenance windows of the fleet's Uptime Kuma
 	// instances.
 	Maintenance func(ctx context.Context) ([]KumaMaintenance, error)
@@ -496,6 +502,8 @@ func Handler(o Options) http.Handler {
 	registerUpdates(mux, o, l)
 	registerContainers(mux, o, l)
 	registerLogs(mux, o, l)
+	registerDebug(mux, o, l)
+	registerMCP(mux, o, l)
 	registerMaintenance(mux, o, l)
 	registerEdit(mux, o, l)
 	registerSync(mux, o, l)

@@ -97,6 +97,8 @@ jobs:
       - run: go build -o /tmp/nepfleet ./cmd/nepfleet
       - name: Apply, health-gated rollback, git rollback
         run: test/integration/e2e.sh /tmp/nepfleet templates
+      - name: An agent debugs and fixes a stack over MCP
+        run: test/integration/mcp.sh /tmp/nepfleet
       - name: Verify finds every change made behind NepFleet's back
         run: test/integration/verify.sh /tmp/nepfleet
       - name: Verify asks the real Caddy, Homepage and Uptime Kuma

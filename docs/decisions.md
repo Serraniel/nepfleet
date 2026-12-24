@@ -43,3 +43,6 @@ One URL format covers Discord, Slack, Telegram, Matrix, Teams, ntfy, Gotify, e-m
 
 ## D12 Sign-on through a provider in the fleet
 One OpenID Connect provider per fleet, run as a stack (Pocket ID first). NepFleet registers a client per stack through the provider's admin API, keeps the client secret encrypted with the stack's other secrets, and fills the `NEPFLEET_OIDC_*` built-ins. How a stack signs in is a stack setting (`spec.signOn`), not a template input, because NepFleet acts on it. Planning asks the provider what is missing, so a provider that can't be reached holds the stack instead of applying it against a client that may not exist. Details are in [sign-on](sign-on.md).
+
+## D13 AI agents use the API, through MCP
+`serve --mcp` offers the HTTP API as Model Context Protocol tools, for agents such as Claude Code. A tool only builds a request and hands it to the API's own handlers with the caller's token, so there is one place that checks scopes, reviews plans and writes commits. The endpoint is stateless and sits under `/api/`, so it also works through the control daemon's SSH tunnel. We use the official Go SDK rather than our own implementation, as the protocol still changes. Off by default. Details are in [AI agents](mcp.md).
