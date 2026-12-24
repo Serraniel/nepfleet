@@ -84,6 +84,23 @@ func TestReconcileDrift(t *testing.T) {
 	if _, err := verifyAPI(ctx, c, "nope"); !errors.Is(err, api.ErrNotFound) {
 		t.Errorf("an unknown stack: %v", err)
 	}
+	other := c
+	other.host = "elsewhere"
+	if v, err := verifyAPI(ctx, other, "web"); err != nil || !v.Clean {
+		t.Errorf("target local on any host: %+v, %v", v, err)
+	}
+	y := filepath.Join(st, "stack.yaml")
+	was, _ := os.ReadFile(y) //nolint:gosec // the test's own file
+	if err := os.WriteFile(y, bytes.Replace(was, []byte("target: local"), []byte("target: nas"), 1), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var invalid *api.UnplannableError
+	if _, err := verifyAPI(ctx, c, "web"); !errors.As(err, &invalid) || !strings.Contains(invalid.Reason, "nas") {
+		t.Errorf("a stack of another host: %v", err)
+	}
+	if err := os.WriteFile(y, was, 0o600); err != nil {
+		t.Fatal(err)
+	}
 
 	// A removed container comes back in the second round.
 	docker("rm", "-f", id("web"))

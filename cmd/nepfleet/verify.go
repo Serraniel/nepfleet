@@ -135,6 +135,9 @@ func verifyAPI(ctx context.Context, c common, stack string) (*api.StackVerify, e
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
 	out, err := withStack(c, stack, func(e *env, s *fleet.Stack) (any, error) {
+		if s.Spec.Target != e.host && s.Spec.Target != "local" {
+			return nil, &api.UnplannableError{Reason: "the stack belongs on " + s.Spec.Target + ", and this server only sees " + e.host}
+		}
 		rep, err := e.verify(ctx, deploy.Docker{}, []string{stack}, deploy.VerifyOptions{MaxRestarts: 5})
 		if err != nil {
 			return nil, err

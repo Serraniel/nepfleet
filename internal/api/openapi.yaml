@@ -341,7 +341,7 @@ paths:
               schema: { $ref: "#/components/schemas/StackVerify" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "404": { $ref: "#/components/responses/NotFound" }
-        "422": { description: "The stack can't be planned, so there is nothing to compare with; as for the plan" }
+        "422": { description: "The stack can't be planned, so there is nothing to compare with, as for the plan; or it belongs on another host" }
         "503": { description: "Another operation runs; try again" }
   /api/v1/stacks/{name}/containers/{container}/logs:
     get:
