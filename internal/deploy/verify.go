@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"go.yaml.in/yaml/v3"
 
@@ -672,6 +673,37 @@ func RunningImages(ctx context.Context, r Runner, stack, mode string) ([][]strin
 		out = append(out, digestsIn(string(raw)))
 	}
 	return out, nil
+}
+
+// ChangedAt is when a stack's newest container was made, or on swarm its last
+// service change: since then, it runs with the settings it has now. Zero when
+// it doesn't run.
+func ChangedAt(ctx context.Context, r Runner, stack, mode string) (time.Time, error) {
+	list, show := []string{"ps", "--all", "--quiet", "--filter", "label=com.docker.compose.project=" + stack},
+		[]string{"inspect", "--format", "{{json .Created}}"}
+	if mode == "swarm" {
+		list, show = []string{"service", "ls", "--quiet", "--filter", "label=com.docker.stack.namespace=" + stack},
+			[]string{"service", "inspect", "--format", "{{json .UpdatedAt}}"}
+	}
+	var last time.Time
+	ids, err := r.Run(ctx, "", list...)
+	if err != nil || len(strings.Fields(string(ids))) == 0 {
+		return last, err
+	}
+	raw, err := r.Run(ctx, "", append(show, strings.Fields(string(ids))...)...)
+	if err != nil {
+		return last, err
+	}
+	for _, line := range strings.Fields(string(raw)) {
+		var at time.Time
+		if err := json.Unmarshal([]byte(line), &at); err != nil {
+			return time.Time{}, fmt.Errorf("reading docker inspect: %w", err)
+		}
+		if at.After(last) {
+			last = at
+		}
+	}
+	return last, nil
 }
 
 var imageDigest = regexp.MustCompile(`@(sha256:[0-9a-f]{64})`)

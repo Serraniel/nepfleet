@@ -1943,6 +1943,7 @@ components:
         author: { type: string }
         subject: { type: string }
         applied: { type: boolean, description: The revision running now }
+        knownGood: { type: boolean, description: "It ran stably: nepfleet verify stayed clean for the stability period (24 h by default)" }
     Job:
       type: object
       required: [id, stack, kind, state, started, log, by]

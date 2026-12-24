@@ -52,10 +52,15 @@ type reconciler struct {
 	// held: per stack, the plan that failed or waits for a person. It isn't
 	// tried again, nor announced again, until the plan changes.
 	held map[string]string
+
+	// goodAfter: how long a revision has to run without a difference to be
+	// marked as known good; 0 never. unclean is for once's goroutine only.
+	goodAfter time.Duration
+	unclean   map[string]uncleanRun
 }
 
 func newReconciler(c common, every time.Duration, log io.Writer) *reconciler {
-	return &reconciler{c: c, every: every, log: log, kick: make(chan struct{}, 1), held: map[string]string{}}
+	return &reconciler{c: c, every: every, log: log, kick: make(chan struct{}, 1), held: map[string]string{}, unclean: map[string]uncleanRun{}}
 }
 
 // Now asks for a round soon, e.g. after an edit was committed.
@@ -234,6 +239,7 @@ func (r *reconciler) once(ctx context.Context) bool {
 		r.release(name)
 		commitAPIApply(r.c, name, reconcileAuthor, r.log)
 	}
+	r.markGood(ctx, time.Now())
 	return true
 }
 

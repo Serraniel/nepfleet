@@ -122,6 +122,8 @@ type HistoryEntry struct {
 	Subject string `json:"subject"`
 	// Applied marks the revision running now.
 	Applied bool `json:"applied,omitempty"`
+	// KnownGood marks a revision that ran stably.
+	KnownGood bool `json:"knownGood,omitempty"`
 }
 
 // ErrNotFound is what Plan and History return for an unknown stack.
