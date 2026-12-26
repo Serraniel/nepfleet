@@ -33,6 +33,34 @@ func TestNewMigrationSplitsAtDeploy(t *testing.T) {
 	if none.before(context.Background(), nil, "x") != nil || none.after(context.Background(), nil, "x") != nil {
 		t.Error("no migration runs nothing")
 	}
+	// The deploy step's timeout is the health wait when it's longer.
+	if none.healthWait(3*time.Minute) != 3*time.Minute || m.healthWait(3*time.Minute) != 3*time.Minute {
+		t.Error("without a timeout, --wait")
+	}
+	m = NewMigration(template.Migration{Steps: []template.Step{{Deploy: true, Timeout: "30m"}}}, nil)
+	if m.DeployTimeout != 30*time.Minute || m.healthWait(3*time.Minute) != 30*time.Minute || m.healthWait(time.Hour) != time.Hour {
+		t.Errorf("deploy timeout: %+v", m)
+	}
+}
+
+// A run step with a timeout is stopped at it, and says so.
+type slowRunner struct{}
+
+func (slowRunner) Run(ctx context.Context, _ string, args ...string) ([]byte, error) {
+	if args[0] == "ps" {
+		return []byte("abc\n"), nil
+	}
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+func TestRunStepTimeout(t *testing.T) {
+	s := template.Step{Service: "db", Run: []string{"sleep", "inf"}, Timeout: "50ms"}
+	start := time.Now()
+	err := runStep(context.Background(), slowRunner{}, "st", s)
+	if err == nil || !strings.Contains(err.Error(), "timeout of 50ms") || time.Since(start) > 5*time.Second {
+		t.Errorf("%v after %v", err, time.Since(start))
+	}
 }
 
 type stepRunner struct {

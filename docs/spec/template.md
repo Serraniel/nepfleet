@@ -285,6 +285,7 @@ migrations:
       - name: switch images
         deploy: true            # apply the new compose file
         wait: healthy
+        timeout: 30m            # optional: how long the step may take (NepFleet 0.4.0)
       - name: restore
         service: db
         run: [sh, -c, "psql -U postgres -d app -v ON_ERROR_STOP=1 -f /var/lib/postgresql/data/dump.sql"]
@@ -299,6 +300,7 @@ How an upgrade runs:
 - **Where it starts:** each apply records the template version in the stack's manifest. A stack last applied before versions were recorded has no starting point: that apply runs no migration and records the version, and if the template has migrations, it asks you to confirm that none is needed.
 - **When one is needed:** every migration whose `from` matches on the way to the new version has to run. An upgrade is refused if a migration lies on the way that the stack's version can't reach, or if it goes to another major version with no migrations leading to it. A breaking change takes a new major version, also below 1.0 (0.x → 1.0, 1.x → 2.0): a minor version adds features and needs no migration. Other upgrades just apply. Going to an older version runs no steps and asks for confirmation, as the data stays as the newer version left it; a rollback works this way, with `nepfleet rollback --confirm` where nothing can ask. Upgrading again runs the migrations again, so restore a backup when going back past one.
 - **Order:** the data is snapshotted, the old version starts again and passes its health checks, the steps before `deploy: true` run in it, the new version starts and passes its health gate, and the remaining steps run in it. Without a deploy step, the new version starts last.
+- **Time:** the new version's health gate waits as long as the apply's `--wait` (3 minutes by default). A step's `timeout`, a Go duration up to 24h such as `30m`, gives it more time when it needs it: on the deploy step, the health wait is the longer of `--wait` and `timeout`, as for a database that loads a dump while it starts. On a run step, it bounds the command, which otherwise has no limit. The plan shows it next to the step. It needs `spec.requires.nepfleet: ">=0.4.0"`.
 - **Confirmation:** the plan lists the steps, and it counts as destructive: you confirm by typing the stack's name, or with `--confirm`.
 - **On failure:** `rollback: restore` restores the snapshot and the previous version. `rollback: revert` starts the previous version and keeps the data as it is. Volumes kept out of snapshots (`snapshot: false`, `snapshotExclude`) aren't restored, so a migration shouldn't change them.
 - **Interrupted:** if NepFleet is killed mid-migration, nothing finishes the rollback, and the next apply sees the old version and runs the migration again. Look at the stack before applying.

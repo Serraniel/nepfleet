@@ -4,6 +4,7 @@ package deploy
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -30,7 +31,18 @@ type Migration struct {
 	RestoreData bool
 	// RequireSnapshot refuses to start without data in the snapshot.
 	RequireSnapshot bool
-	Log             io.Writer
+	// DeployTimeout is the deploy step's timeout: the new version's health
+	// wait, when longer than the apply's.
+	DeployTimeout time.Duration
+	Log           io.Writer
+}
+
+// healthWait is how long the new version may take to become healthy.
+func (m *Migration) healthWait(wait time.Duration) time.Duration {
+	if m == nil {
+		return wait
+	}
+	return max(wait, m.DeployTimeout)
 }
 
 // NewMigration splits a template's steps at its deploy step; without one, the
@@ -41,6 +53,7 @@ func NewMigration(m template.Migration, log io.Writer) *Migration {
 	for i, s := range m.Steps {
 		if s.Deploy {
 			mg.Before, mg.After = m.Steps[:i], m.Steps[i+1:]
+			mg.DeployTimeout = s.StepTimeout()
 			break
 		}
 	}
@@ -123,6 +136,14 @@ func runStep(ctx context.Context, r Runner, stack string, s template.Step) error
 	if len(ids) == 0 {
 		return fmt.Errorf("service %s is not running", s.Service)
 	}
+	if d := s.StepTimeout(); d > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, d)
+		defer cancel()
+	}
 	_, err = r.Run(ctx, "", append([]string{"exec", ids[0]}, s.Run...)...)
+	if err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return fmt.Errorf("still running after its timeout of %s: %w", s.Timeout, err)
+	}
 	return err
 }

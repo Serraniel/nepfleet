@@ -70,14 +70,20 @@ func (e *env) planMigration(pr *prepared) {
 	pr.migrationSteps = &m
 	planned := &deploy.PlannedMigration{From: man.TemplateVersion, To: m.To, Description: m.Description, Backup: m.Backup, Rollback: m.Rollback}
 	for _, s := range m.Steps {
+		var text string
 		switch {
 		case s.Deploy:
-			planned.Steps = append(planned.Steps, "start the new version")
+			text = "start the new version"
 		case s.Name != "":
-			planned.Steps = append(planned.Steps, s.Name+" (in "+s.Service+")")
+			text = s.Name + " (in " + s.Service + ")"
 		default:
-			planned.Steps = append(planned.Steps, "run in "+s.Service)
+			text = "run in " + s.Service
 		}
+		// Said up front: an upgrade that may take half an hour shouldn't surprise.
+		if s.StepTimeout() > 0 {
+			text += ", may take up to " + s.Timeout
+		}
+		planned.Steps = append(planned.Steps, text)
 	}
 	p.Migration = planned
 	// Its own confirmation: it changes data in a way a plan can't show.

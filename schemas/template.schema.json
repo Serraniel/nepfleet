@@ -468,6 +468,14 @@
                         "boolean"
                       ]
                     },
+                    "timeout": {
+                      "description": "Timeout is how long the step may take, as a Go duration (30m): a deploy step's health wait, when longer than the apply's --wait, or an upper bound on a run step.",
+                      "type": [
+                        "string",
+                        "number",
+                        "boolean"
+                      ]
+                    },
                     "wait": {
                       "description": "healthy",
                       "type": [
