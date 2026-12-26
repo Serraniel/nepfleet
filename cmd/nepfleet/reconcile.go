@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 	"sync"
 	"time"
 
@@ -275,6 +276,21 @@ func (r *reconciler) templateMove(e *env, s *fleet.Stack, synced bool) (moved bo
 	if u.tooNew != nil {
 		e.tooOldOnce(s.Spec.Template.Source, u.tooNew, r.log)
 		return false, u.tooNew.Error(), nil
+	}
+	if s.Spec.Apply == "auto" && u.sameMajor && !synced && u.tpl != nil {
+		// A version that asks for inputs the stack doesn't set would be
+		// committed and then fail every plan: it waits for them instead.
+		missing, err := missingInputs(e, s, u.tpl)
+		if err != nil {
+			return false, "", err
+		}
+		if len(missing) > 0 {
+			why := fmt.Sprintf("Template %s %s is out (it runs %s), and needs a value for %s first; once they are set, the stack moves to it by itself.",
+				s.Spec.Template.Name, u.to, u.from, strings.Join(missing, ", "))
+			r.hold(e, name+"#template", u.to+" needs "+strings.Join(missing, ","), notify.Event{Name: "update.available", Severity: notify.Warning, Stack: name,
+				Title: fmt.Sprintf("%s: template %s %s needs inputs", name, s.Spec.Template.Name, u.to), Message: why})
+			return false, why, nil
+		}
 	}
 	if s.Spec.Apply == "auto" && u.sameMajor && !synced {
 		fmt.Fprintf(r.log, "reconcile: %s: template %s %s → %s\n", name, s.Spec.Template.Name, u.from, u.to)

@@ -24,6 +24,8 @@ type templateUpdate struct {
 	sameMajor bool
 	// tooNew: this NepFleet can't run it. The stack stays where it is.
 	tooNew *template.NeedsNewerError
+	// tpl is the newer version, when this NepFleet can load it.
+	tpl *template.Template
 }
 
 // newerTemplate finds a newer version of the stack's template in its
@@ -52,7 +54,23 @@ func (e *env) newerTemplate(s *fleet.Stack) (*templateUpdate, error) {
 	if err != nil || !newer {
 		return nil, err
 	}
-	return &templateUpdate{from: ref.Version, to: tpl.Spec.Version, sameMajor: same}, nil
+	return &templateUpdate{from: ref.Version, to: tpl.Spec.Version, sameMajor: same, tpl: tpl}, nil
+}
+
+// missingInputs are the labels of the inputs tpl requires that s doesn't set
+// and that have no default: a stack moved to tpl couldn't be planned.
+func missingInputs(e *env, s *fleet.Stack, tpl *template.Template) ([]string, error) {
+	ins, err := stackInputsOf(e, s, tpl)
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, in := range ins {
+		if in.Missing {
+			out = append(out, inputLabel(in))
+		}
+	}
+	return out, nil
 }
 
 // ownTooNew is err's NeedsNewerError when it is about the stack's own
