@@ -82,6 +82,7 @@ Usage:
   nepfleet key backup --out FILE        copy the age key, encrypted with a passphrase (or --recipient)
   nepfleet mirror                       push origin's branches and tags to fleet.yaml's spec.mirrors (no force, no deletes)
   nepfleet history <stack>              versions of a stack in the fleet repository
+  nepfleet dump [stack...]              dump the databases of services labelled nepfleet.dump, for the next volume backup
   nepfleet restore <stack> --archive F  put a stack's volumes back from a volume-backup archive
   nepfleet rollback <stack> [commit]    restore an earlier version, commit and apply (also brings back a removed stack)
   nepfleet rollback --last-good <stack> [--all]   go back to the newest version that ran stably
@@ -193,6 +194,8 @@ func run(args []string, stdout, stderr io.Writer) error {
 		return cmdToken(args[1:], stdout, stderr)
 	case "notify":
 		return cmdNotify(args[1:], stdout, stderr)
+	case "dump":
+		return cmdDump(args[1:], stdout, stderr)
 	case "restore":
 		return cmdRestore(args[1:], stdout, stderr)
 	case "enable":
@@ -308,6 +311,7 @@ func serve(args []string, stderr io.Writer) error {
 	fs.SetOutput(stderr)
 	addr := fs.String("listen", "127.0.0.1:7480", "address to listen on")
 	syncEvery := fs.Duration("sync", 0, "pull the fleet repository from its origin this often (e.g. 5m) and apply changed stacks set to apply: auto; 0: only on webhooks, if NEPFLEET_SYNC_SECRET is set")
+	dumpFlag := fs.String("dump-at", dumpAt, "dump the databases of services labelled "+dumpLabel+" every day at this time (HH:MM, the server's), before volume-backup runs; empty: never")
 	reconcileFlag := fs.Duration("reconcile", reconcileEvery, "this often (and after edits and at start), apply stacks set to apply: auto whose plan has changes, e.g. after a NepFleet update; 0: off")
 	goodFlag := fs.Duration("known-good-after", knownGoodAfter, "mark a stack's revision as known good (a git tag, for nepfleet rollback --last-good) once it has run this long without a difference nepfleet verify finds; 0: off")
 	updatesFlag := fs.Duration("updates", updatesEvery, "this often (from 10 minutes after start), stacks with updates: auto take rebuilt images within fleet.yaml's updates.window, health-gated; the others hear what's new; 0: off")
@@ -331,6 +335,13 @@ func serve(args []string, stderr io.Writer) error {
 	allowExec := fs.Bool("allow-exec", envBool("NEPFLEET_ALLOW_EXEC"), "let edit tokens and people run commands in stacks' containers, over the API and MCP (or NEPFLEET_ALLOW_EXEC=true)")
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+	var dumpTime time.Time
+	if *dumpFlag != "" {
+		var err error
+		if dumpTime, err = time.Parse("15:04", *dumpFlag); err != nil {
+			return fmt.Errorf("--dump-at: %q is not a time such as %s", *dumpFlag, dumpAt)
+		}
 	}
 	var execFn api.ExecFunc
 	if *allowExec {
@@ -673,6 +684,9 @@ func serve(args []string, stderr io.Writer) error {
 	}
 	if reconcile != nil {
 		go reconcile.run(ctx)
+	}
+	if *dumpFlag != "" {
+		go dumpLoop(ctx, c, dumpTime, stderr)
 	}
 	errc := make(chan error, 1)
 	srv.TLSConfig = tlsConfig
