@@ -20,7 +20,8 @@ type DoctorCheck struct {
 	Detail string `json:"detail"`
 	Fix    string `json:"fix,omitempty"`
 	// Action names a fix the app can start: dns-records (POST
-	// /api/v1/dns-records), key-backup (POST /api/v1/key/backup).
+	// /api/v1/dns-records), key-backup (POST /api/v1/key/backup), ipv6
+	// (POST /api/v1/network/ipv6).
 	Action string `json:"action,omitempty"`
 }
 
@@ -62,6 +63,24 @@ func registerDoctor(mux *http.ServeMux, o Options, l *limiter) {
 			rep.Security = []SecurityFinding{}
 		}
 		writeJSON(w, rep)
+	}))
+}
+
+func registerIngressIPv6(mux *http.ServeMux, o Options, l *limiter) {
+	// Admin, as the doctor that offers it: it takes the sites away briefly.
+	mux.HandleFunc("POST /api/v1/network/ipv6", requireAuth(o, l, auth.ScopeAdmin, func(w http.ResponseWriter, r *http.Request) {
+		if o.IngressIPv6 == nil {
+			http.Error(w, "no fleet", http.StatusServiceUnavailable)
+			return
+		}
+		t, _ := TokenFrom(r.Context())
+		if writeErr(w, o.IngressIPv6(r.Context(), t.Name)) {
+			return
+		}
+		logf("api: %q gives the ingress network IPv6 (token %s)", t.Name, t.ID)
+		// Accepted: it runs a moment later, as Caddy, which this answer may
+		// pass through, is restarted.
+		w.WriteHeader(http.StatusAccepted)
 	}))
 }
 

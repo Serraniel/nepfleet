@@ -261,7 +261,7 @@ func loadChecked(dir string) (*template.Template, error) {
 	if err != nil {
 		return nil, err
 	}
-	return t, t.Validate()
+	return t, t.ValidateForPublishing()
 }
 
 func findTemplates(roots []string) ([]string, error) {
@@ -489,6 +489,7 @@ func serve(args []string, stderr io.Writer) error {
 			}
 			return res, err
 		},
+		IngressIPv6: func(_ context.Context, by string) error { return ipv6API(c, by) },
 		TestChannel: func(_ context.Context, name string) error {
 			return testChannel(c, name)
 		},

@@ -287,7 +287,17 @@ func Load(dir string) (*Template, error) {
 	return &t, nil
 }
 
-// Validate reports every problem found, not just the first.
+// ValidateForPublishing is Validate plus what only matters to a template's
+// author: spec.requires.nepfleet has to name the oldest NepFleet that runs it.
+// For template validate and template index. A revision that is published
+// already, such as one a stack's lock.yaml pins, needs only Validate: this
+// NepFleet runs it, and refusing it would leave the stack unplannable.
+func (t *Template) ValidateForPublishing() error {
+	return errors.Join(t.Validate(), errors.Join(t.checkRequires()...))
+}
+
+// Validate reports every problem found, not just the first: whether this
+// NepFleet can run the template.
 func (t *Template) Validate() error {
 	var errs []error
 	bad := func(format string, a ...any) { errs = append(errs, fmt.Errorf(format, a...)) }
@@ -438,7 +448,6 @@ func (t *Template) Validate() error {
 		errs = append(errs, t.checkCompose(declared)...)
 	}
 	errs = append(errs, t.checkOIDC(declared)...)
-	errs = append(errs, t.checkRequires()...)
 	for _, f := range s.Files {
 		if !local(f.Src) || !local(f.Dest) {
 			bad("spec.files %q -> %q: paths must stay inside the template", f.Src, f.Dest)

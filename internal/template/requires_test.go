@@ -188,7 +188,12 @@ func TestRequires(t *testing.T) {
 	if v != "0.4.0" || !slices.Equal(why, []string{"spec.generate[].kind notify-token", "${NEPFLEET_SMTP_HOST}", "${NEPFLEET_DOCKER_GID}"}) {
 		t.Errorf("got %s %v", v, why)
 	}
-	err = tpl.Validate()
+	// A published revision without the declaration still runs here: a stack's
+	// lock.yaml may pin one from before templates had to declare it.
+	if err := tpl.Validate(); err != nil {
+		t.Errorf("a revision this NepFleet runs is refused: %v", err)
+	}
+	err = tpl.ValidateForPublishing()
 	if err == nil || !strings.Contains(err.Error(), `spec.requires.nepfleet is missing: NepFleet 0.4.0 is the first release with spec.generate[].kind notify-token, ${NEPFLEET_SMTP_HOST}, ${NEPFLEET_DOCKER_GID}; set it to ">=0.4.0"`) {
 		t.Errorf("missing: %v", err)
 	}
@@ -200,7 +205,7 @@ func TestRequires(t *testing.T) {
 		">=0.5.0": "",
 	} {
 		tpl.Spec.Requires = &Requires{NepFleet: req}
-		err := tpl.Validate()
+		err := tpl.ValidateForPublishing()
 		if (want == "") != (err == nil) || (err != nil && !strings.Contains(err.Error(), want)) {
 			t.Errorf("%s: %v", req, err)
 		}
@@ -209,7 +214,7 @@ func TestRequires(t *testing.T) {
 	// spec.requires itself is read from its release on.
 	tpl, _ = Load("testdata/demo")
 	tpl.Spec.Requires = &Requires{NepFleet: ">=0.2.0"}
-	if err := tpl.Validate(); err == nil || !strings.Contains(err.Error(), "first release with spec.requires") {
+	if err := tpl.ValidateForPublishing(); err == nil || !strings.Contains(err.Error(), "first release with spec.requires") {
 		t.Errorf("requires below its own release: %v", err)
 	}
 }

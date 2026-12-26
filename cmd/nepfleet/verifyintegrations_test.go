@@ -4,10 +4,13 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/Serraniel/neptide/pkg/kuma"
 
 	"github.com/Serraniel/nepfleet/internal/fleet"
 )
@@ -74,5 +77,25 @@ func TestAskCaddyAndHomepage(t *testing.T) {
 	}
 	if _, err = askCaddy(context.Background(), nil, execRunner{}, s); err == nil || !strings.Contains(err.Error(), "can't connect") {
 		t.Errorf("a Caddy that doesn't answer: %v", err)
+	}
+}
+
+func TestOnStatusPage(t *testing.T) {
+	var monitors []kuma.Monitor
+	if err := json.Unmarshal([]byte(`[
+		{"id": 1, "name": "App", "tags": [{"name": "nepfleet-id", "value": "h/app/app"}]},
+		{"id": 2, "name": "New", "tags": [{"name": "nepfleet-id", "value": "h/new/new"}]},
+		{"id": 3, "name": "Mine"}]`), &monitors); err != nil {
+		t.Fatal(err)
+	}
+	has := onStatusPage(monitors, "status", []int{1})
+	if listed, known := has["New"]; !has["App"] || !known || listed || !has["Mine"] {
+		t.Errorf("with a page: %v", has)
+	}
+	if has := onStatusPage(monitors, "", nil); !has["New"] {
+		t.Errorf("without a page nothing is missing from it: %v", has)
+	}
+	if g := kumaGroups(map[string]string{"kuma.all.group.name": "All", "kuma.app.http.name": "App"}); !slices.Equal(g, []string{"All"}) {
+		t.Errorf("groups: %q", g)
 	}
 }

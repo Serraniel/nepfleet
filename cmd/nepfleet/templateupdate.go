@@ -14,6 +14,7 @@ import (
 	"go.yaml.in/yaml/v3"
 
 	"github.com/Serraniel/nepfleet/internal/fleet"
+	"github.com/Serraniel/nepfleet/internal/lock"
 	"github.com/Serraniel/nepfleet/internal/notify"
 	"github.com/Serraniel/nepfleet/internal/template"
 )
@@ -24,6 +25,53 @@ type templateUpdate struct {
 	sameMajor bool
 	// tooNew: this NepFleet can't run it. The stack stays where it is.
 	tooNew *template.NeedsNewerError
+	// tpl is the newer version, when this NepFleet can load it.
+	tpl *template.Template
+	// revision: the same version (from == to) with other files at this
+	// source commit, such as an image updated within its track.
+	revision string
+}
+
+// rolledBack reports whether the newest change to the stack's directory, not
+// counting the records of applies, is a rollback (nepfleet rollback, or the
+// API's): its template stays where the rollback put it until a person
+// changes the stack again. Git says so; NepFleet keeps no state of its own.
+func rolledBack(e *env, s *fleet.Stack) bool {
+	out, err := gitOut(e.fleet.Dir, "log", "-n20", "--format=%s", "--", relTo(e.fleet.Dir, s.Dir))
+	if err != nil {
+		return false
+	}
+	record := fmt.Sprintf("chore(%s): record the apply", s.Metadata.Name)
+	for subject := range strings.SplitSeq(out, "\n") {
+		subject = strings.TrimSpace(subject)
+		if subject == "" || subject == record {
+			continue
+		}
+		return strings.HasPrefix(subject, fmt.Sprintf("revert(%s): ", s.Metadata.Name))
+	}
+	return false
+}
+
+// newerRevision finds the source's current commit when the stack's template
+// files changed there without a new version: what template authors and
+// Dependabot do for an image within its track. None (nil) otherwise.
+func (e *env) newerRevision(s *fleet.Stack) (*templateUpdate, error) {
+	ref := s.Spec.Template
+	l, err := lock.Load(s.Dir)
+	if err != nil || l.Template == nil || l.Template.Source != ref.Source {
+		return nil, nil //nolint:nilerr // no pin to move (yet): the next apply writes one
+	}
+	commit, err := e.resolver.Revised(*ref, l.Template.Commit)
+	if err != nil || commit == "" {
+		return nil, err
+	}
+	tpl, _, err := e.resolver.Template(*ref)
+	if err != nil {
+		// Another version (or none this NepFleet can load) at that
+		// commit: newerTemplate's business.
+		return nil, nil //nolint:nilerr // see above
+	}
+	return &templateUpdate{from: ref.Version, to: ref.Version, sameMajor: true, tpl: tpl, revision: commit}, nil
 }
 
 // newerTemplate finds a newer version of the stack's template in its
@@ -52,7 +100,23 @@ func (e *env) newerTemplate(s *fleet.Stack) (*templateUpdate, error) {
 	if err != nil || !newer {
 		return nil, err
 	}
-	return &templateUpdate{from: ref.Version, to: tpl.Spec.Version, sameMajor: same}, nil
+	return &templateUpdate{from: ref.Version, to: tpl.Spec.Version, sameMajor: same, tpl: tpl}, nil
+}
+
+// missingInputs are the labels of the inputs tpl requires that s doesn't set
+// and that have no default: a stack moved to tpl couldn't be planned.
+func missingInputs(e *env, s *fleet.Stack, tpl *template.Template) ([]string, error) {
+	ins, err := stackInputsOf(e, s, tpl)
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, in := range ins {
+		if in.Missing {
+			out = append(out, inputLabel(in))
+		}
+	}
+	return out, nil
 }
 
 // ownTooNew is err's NeedsNewerError when it is about the stack's own

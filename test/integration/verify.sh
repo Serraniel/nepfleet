@@ -85,4 +85,11 @@ grep -q "$P-gone runs here, but" "$T/out" || { cat "$T/out"; fail "a stray stack
 echo "ok   found: a stack that left the repository"
 # Only what Git and Docker say counts: without NepFleet's record of the last apply, still no drift.
 rm -f "$T/state/stacks/$P/.nepfleet/manifest.json"; clean "without NepFleet's own record"
+# Nor without any of NepFleet's state (D14): rendered files, records and
+# caches are made again, and an apply recreates nothing.
+ids=$(docker ps -q --filter label=com.docker.compose.project=$P | sort)
+mv "$T/state" "$T/state.lost"; clean "with the state directory gone"
+apply; grep -qi "recreate" "$T/apply" && { cat "$T/apply"; fail "an apply without state recreated containers"; }
+[ "$(docker ps -q --filter label=com.docker.compose.project=$P | sort)" = "$ids" ] || fail "an apply without state replaced containers"
+clean "after an apply without state"
 echo PASS

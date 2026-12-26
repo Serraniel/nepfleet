@@ -113,11 +113,12 @@ func (c DoctorCheck) clean() DoctorCheck {
 	default:
 		c.Status = "warn"
 	}
-	// The machine may name one action: dns-records, a call to its own API
-	// (the app asks it), never a plan this side runs over SSH.
+	// The machine may name actions that are calls to its own API (the app
+	// asks it): dns-records, ipv6; never a plan this side runs over SSH.
 	fromMachine := c.Action
 	c.Action = ""
-	if fromMachine == "dns-records" && c.Name == "DNS" && c.Status == "fail" {
+	if fromMachine == "dns-records" && c.Name == "DNS" && c.Status == "fail" ||
+		fromMachine == "ipv6" && c.Name == "IPv6" && c.Status == "warn" {
 		c.Action = fromMachine
 	}
 	if c.Status != "ok" && (c.Name == "age key" && c.Detail == doctor.NoRecipients ||

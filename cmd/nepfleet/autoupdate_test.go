@@ -47,6 +47,8 @@ func TestNotifiedOnce(t *testing.T) {
 		want           bool
 	}{
 		{"a", "x", true}, {"a", "x", false}, {"b", "x", true}, {"a", "y", true}, {"a", "y", false},
+		// Waiting is said once too, apart from available (update.waiting).
+		{"a (waiting)", "y", true}, {"a (waiting)", "y", false}, {"a", "y", false},
 	} {
 		got, err := notifiedOnce(dir, tc.stack, tc.summary)
 		if err != nil || got != tc.want {

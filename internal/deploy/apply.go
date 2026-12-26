@@ -57,6 +57,10 @@ type Options struct {
 	Dirty  bool
 	// IngressNetwork is created if missing.
 	IngressNetwork string
+	// HostIPv6 says whether the host has public IPv6, so a new ingress
+	// network gets IPv6 too. Asked only when the network is created; nil:
+	// try IPv6.
+	HostIPv6 func(context.Context) bool
 	// APINetwork is created if missing, internal: the stack uses NepFleet's
 	// API there, which the server joins when it starts.
 	APINetwork string
@@ -99,12 +103,12 @@ func Apply(ctx context.Context, r Runner, p *Plan, out *render.Output, o Options
 		prog.next("networks")
 	}
 	if o.IngressNetwork != "" {
-		if err := ensureNetwork(ctx, r, o.IngressNetwork, p.Mode == "swarm", false); err != nil {
+		if err := ensureNetwork(ctx, r, o.IngressNetwork, p.Mode == "swarm", false, o.HostIPv6); err != nil {
 			return res, err
 		}
 	}
 	if o.APINetwork != "" {
-		if err := ensureNetwork(ctx, r, o.APINetwork, p.Mode == "swarm", true); err != nil {
+		if err := ensureNetwork(ctx, r, o.APINetwork, p.Mode == "swarm", true, nil); err != nil {
 			return res, err
 		}
 	}
@@ -517,7 +521,7 @@ func (g *progress) next(text string) {
 	g.report(g.step, g.steps, text)
 }
 
-func ensureNetwork(ctx context.Context, r Runner, name string, swarm, internal bool) error {
+func ensureNetwork(ctx context.Context, r Runner, name string, swarm, internal bool, ipv6 func(context.Context) bool) error {
 	if _, err := r.Run(ctx, "", "network", "inspect", name); err == nil {
 		return nil
 	}
@@ -527,6 +531,16 @@ func ensureNetwork(ctx context.Context, r Runner, name string, swarm, internal b
 	}
 	if internal {
 		args = append(args, "--internal")
+	}
+	// The ingress network of a Compose host with public IPv6 has IPv6 too
+	// (Docker picks a ULA subnet): Caddy then reaches out over IPv6 as the
+	// host, so it can keep AAAA records, and sees IPv6 clients as they are.
+	// Without IPv6 on the host it would gain nothing. A daemon that refuses
+	// gets the network without it, as before.
+	if !swarm && !internal && (ipv6 == nil || ipv6(ctx)) {
+		if _, err := r.Run(ctx, "", append(append(args, "--ipv6"), name)...); err == nil {
+			return nil
+		}
 	}
 	_, err := r.Run(ctx, "", append(args, name)...)
 	return err

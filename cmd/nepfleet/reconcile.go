@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 	"sync"
 	"time"
 
@@ -207,6 +208,17 @@ func (r *reconciler) once(ctx context.Context) bool {
 		}
 		stackProblems.setUpdate(s.Dir, files, update)
 		if pl.First || pl.Empty() {
+			// A newer template revision that renders the same files (only
+			// metadata changed): only the pin moves, as apply does it, or
+			// every round would take it again.
+			if takeUpdates && !pl.First && p.pinMoved {
+				if err := savePin(s.Dir, p.pin); err != nil {
+					fmt.Fprintf(r.log, "reconcile: %s: %v\n", name, err)
+				} else {
+					fmt.Fprintf(r.log, "%s: template pinned to %s, nothing it runs changed\n", name, pl.Template)
+					commitAPIApply(r.c, name, reconcileAuthor, r.log)
+				}
+			}
 			r.drift(ctx, e, s, p)
 			continue
 		}
@@ -269,14 +281,54 @@ func (r *reconciler) templateMove(e *env, s *fleet.Stack, synced bool) (moved bo
 		}
 		return false, why, nil
 	}
+	// A rollback chose an older template: the stack stays there until a
+	// person changes it again, or the next round would undo it.
+	back := rolledBack(e, s)
 	if u == nil {
-		return false, "", nil
+		// The same version with other files, such as an image updated
+		// within its track: an auto stack takes it as it takes a new
+		// version, through a plan that moves the pin (--update-lock). There
+		// is nothing to commit in stack.yaml, and nothing to announce for
+		// the rest: nepfleet updates lists the images.
+		if s.Spec.Apply != "auto" || synced || back {
+			return false, "", nil
+		}
+		if u, err = e.newerRevision(s); err != nil || u == nil {
+			return false, "", err
+		}
+		if missing, err := missingInputs(e, s, u.tpl); err != nil || len(missing) > 0 {
+			if err == nil {
+				why := fmt.Sprintf("Template %s %s has changed and needs a value for %s first; once they are set, the stack takes the change by itself.",
+					s.Spec.Template.Name, u.to, strings.Join(missing, ", "))
+				r.hold(e, name+"#template", u.revision+" needs "+strings.Join(missing, ","), notify.Event{Name: "update.available", Severity: notify.Warning, Stack: name,
+					Title: fmt.Sprintf("%s: template %s needs inputs", name, s.Spec.Template.Name), Message: why})
+				return false, why, nil
+			}
+			return false, "", err
+		}
+		fmt.Fprintf(r.log, "reconcile: %s: template %s %s, newer revision %s\n", name, s.Spec.Template.Name, u.to, short(u.revision))
+		return true, "", nil
 	}
 	if u.tooNew != nil {
 		e.tooOldOnce(s.Spec.Template.Source, u.tooNew, r.log)
 		return false, u.tooNew.Error(), nil
 	}
-	if s.Spec.Apply == "auto" && u.sameMajor && !synced {
+	if s.Spec.Apply == "auto" && u.sameMajor && !synced && !back && u.tpl != nil {
+		// A version that asks for inputs the stack doesn't set would be
+		// committed and then fail every plan: it waits for them instead.
+		missing, err := missingInputs(e, s, u.tpl)
+		if err != nil {
+			return false, "", err
+		}
+		if len(missing) > 0 {
+			why := fmt.Sprintf("Template %s %s is out (it runs %s), and needs a value for %s first; once they are set, the stack moves to it by itself.",
+				s.Spec.Template.Name, u.to, u.from, strings.Join(missing, ", "))
+			r.hold(e, name+"#template", u.to+" needs "+strings.Join(missing, ","), notify.Event{Name: "update.available", Severity: notify.Warning, Stack: name,
+				Title: fmt.Sprintf("%s: template %s %s needs inputs", name, s.Spec.Template.Name, u.to), Message: why})
+			return false, why, nil
+		}
+	}
+	if s.Spec.Apply == "auto" && u.sameMajor && !synced && !back {
 		fmt.Fprintf(r.log, "reconcile: %s: template %s %s → %s\n", name, s.Spec.Template.Name, u.from, u.to)
 		return true, "", e.moveTemplate(s, u, reconcileAuthor)
 	}
@@ -286,6 +338,8 @@ func (r *reconciler) templateMove(e *env, s *fleet.Stack, synced bool) (moved bo
 		why = "a new major version can change data: " + why + ", and its plan shows the migration"
 	case synced:
 		why = "the fleet repository syncs from origin: set spec.template.version to " + u.to + " there"
+	case back:
+		why = "the stack was rolled back, so it stays there until someone changes it: " + why
 	}
 	r.hold(e, name+"#template", u.to, notify.Event{Name: "update.available", Severity: notify.Info, Stack: name,
 		Title:   fmt.Sprintf("%s: template %s %s is out", name, s.Spec.Template.Name, u.to),

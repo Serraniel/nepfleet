@@ -86,6 +86,32 @@ func (r *Resolver) Template(ref fleet.TemplateRef) (*template.Template, Resolved
 	return r.load(ref, res)
 }
 
+// Revised is the source's current commit when the template's files there
+// differ from those at commit (a lock pin): a newer revision, of the same
+// version or not, such as an image updated within its track. "" when they
+// are the same, the source isn't pinnable, or commit is no longer in it.
+func (r *Resolver) Revised(ref fleet.TemplateRef, commit string) (string, error) {
+	res, err := r.Resolve(ref.Source)
+	if err != nil || !res.Pinnable || commit == "" || commit == res.Commit {
+		return "", err
+	}
+	for _, tier := range []string{"system", "apps"} {
+		path := tier + "/" + ref.Name
+		now, err := git(res.Dir, "rev-parse", "--verify", "--quiet", res.Commit+":"+path)
+		if err != nil {
+			continue
+		}
+		then, err := git(res.Dir, "rev-parse", "--verify", "--quiet", commit+":"+path)
+		if err != nil || then == now {
+			// Not in the old commit (moved between tiers, or a rewritten
+			// history): that is a plan's business, not an update's.
+			return "", nil
+		}
+		return res.Commit, nil
+	}
+	return "", nil
+}
+
 // TemplateAt loads a template from a source at a given commit (a lock pin):
 // the commit is checked out once into its own directory next to the clone.
 func (r *Resolver) TemplateAt(ref fleet.TemplateRef, commit string) (*template.Template, Resolved, error) {

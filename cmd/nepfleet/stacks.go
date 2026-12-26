@@ -113,10 +113,13 @@ type env struct {
 	common
 	noSnapshot bool // apply --no-snapshot
 	updateLock bool // plan/apply --update-lock: templates from the source's current commit
-	fleet      *fleet.Fleet
-	store      secrets.SOPS
-	resolver   *source.Resolver
-	reg        *registry.Client
+	// keepPin: with updateLock, only the images move; the template stays
+	// at its pin (image updates of a rolled-back stack).
+	keepPin  bool
+	fleet    *fleet.Fleet
+	store    secrets.SOPS
+	resolver *source.Resolver
+	reg      *registry.Client
 }
 
 func (c common) open() (*env, error) {
@@ -206,7 +209,7 @@ func (e *env) prepare(s *fleet.Stack) (*prepared, error) {
 	if ref := s.Spec.Template; ref != nil {
 		var res source.Resolved
 		old := l.Template
-		if old != nil && old.Source == ref.Source && !e.updateLock {
+		if old != nil && old.Source == ref.Source && (!e.updateLock || e.keepPin) {
 			tpl, res, err = e.resolver.TemplateAt(*ref, old.Commit)
 			// stack.yaml asks for another template version than the pinned
 			// commit has: an explicit move, shown in the plan.
@@ -662,6 +665,7 @@ type applyOptions struct {
 	confirm                        []string
 	wait                           time.Duration
 	noLock, noSnapshot, updateLock bool
+	keepPin                        bool // see env.keepPin
 	// check, if set, sees each stack's plan before anything happens; an error
 	// refuses it. What it saw is exactly what is applied.
 	check func(*deploy.Plan) error
@@ -698,6 +702,7 @@ func runApply(ctx context.Context, c common, names []string, o applyOptions, std
 	}
 	e.noSnapshot = *noSnapshot
 	e.updateLock = *updateLock
+	e.keepPin = o.keepPin
 	stacks, err := e.stacks(names)
 	if err != nil {
 		return err
@@ -844,6 +849,7 @@ func runApply(ctx context.Context, c common, names []string, o applyOptions, std
 		}
 		opts := deploy.Options{
 			WaitTimeout: *wait, Commit: commit, Dirty: dirty, IngressNetwork: e.fleet.Spec.IngressNetwork,
+			HostIPv6: hasPublicIPv6,
 		}
 		if usesBuiltin(p.tpl, "NEPFLEET_API_NETWORK") {
 			opts.APINetwork = render.APINetwork
@@ -1485,15 +1491,29 @@ func (e *env) rollback(c common, name, target string, o rollbackOptions, stdout,
 		return fmt.Errorf("%s has uncommitted changes; commit or discard them first", rel)
 	}
 	if target == "" {
-		log, err := gitOut(e.fleet.Dir, "log", "-n2", "--format=%H", "--", rel)
+		// The version before the newest change. A template move by
+		// NepFleet and the record of its apply are one change; another
+		// record (apply --update-lock, image updates) is a change itself.
+		log, err := gitOut(e.fleet.Dir, "log", "-n3", "--format=%H %s", "--", rel)
 		if err != nil {
 			return err
 		}
-		commits := strings.Fields(log)
-		if len(commits) < 2 {
+		record := fmt.Sprintf("chore(%s): record the apply", name)
+		var commits, subjects []string
+		for line := range strings.SplitSeq(strings.TrimSpace(log), "\n") {
+			hash, subject, _ := strings.Cut(line, " ")
+			if hash != "" {
+				commits, subjects = append(commits, hash), append(subjects, subject)
+			}
+		}
+		i := 0
+		if len(commits) > 1 && subjects[0] == record && strings.HasPrefix(subjects[1], fmt.Sprintf("chore(%s): template ", name)) {
+			i = 1
+		}
+		if i+1 >= len(commits) {
 			return fmt.Errorf("%s has no earlier version to roll back to", name)
 		}
-		target = commits[1]
+		target = commits[i+1]
 	}
 	short, err := gitOut(e.fleet.Dir, "rev-parse", "--short", target+"^{commit}")
 	if err != nil {
@@ -1839,8 +1859,20 @@ func cmdDoctor(args []string, stdout, stderr io.Writer) error {
 	security := fs.Bool("security", false, "check this host's security instead: SSH, firewall, exposed ports, updates, Docker")
 	asJSON := fs.Bool("json", false, "print the checks (or with --security the findings) as JSON")
 	notifyNew := fs.Bool("notify", false, "with --security: send new problems to the fleet's notification channels")
+	fix := fs.String("fix", "", "fix what a check found: "+IPv6Fix+" (gives the ingress network IPv6; the sites are away for a few seconds)")
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+	switch *fix {
+	case "":
+	case IPv6Fix:
+		e, err := c.open()
+		if err != nil {
+			return err
+		}
+		return fixIngressIPv6(context.Background(), deploy.Docker{}, e, stdout)
+	default:
+		return fmt.Errorf("--fix: %q isn't a fix doctor knows (%s)", *fix, IPv6Fix)
 	}
 	if *security {
 		return localSecurity(c, *asJSON, *notifyNew, stdout)
@@ -2012,6 +2044,9 @@ func doctorChecks(c common) ([]doctor.Check, int, error) {
 			Fix: "commit it (rollbacks and edits from the app need a commit): git -C " + e.fleet.Dir + " add -A && git -C " + e.fleet.Dir + " commit -m 'chore: the fleet repository'"})
 	}
 	checks = append(checks, backupChecks(e, c.stateDir, in.KeyFromEnv)...)
+	if ch, ok := ipv6Check(context.Background(), deploy.Docker{}, e); ok {
+		checks = append(checks, ch)
+	}
 	for _, err := range renderErrs {
 		checks = append(checks, doctor.Check{Name: "Stacks", Status: doctor.Fail, Detail: err.Error(), Fix: "fix the stack, then run doctor again"})
 	}

@@ -60,7 +60,7 @@ func cmdTemplateGenerate(args []string, stdout, stderr io.Writer) error {
 	}
 	loaded, err := template.Load(dir)
 	if err == nil {
-		err = loaded.Validate()
+		err = loaded.ValidateForPublishing()
 	}
 	if err != nil {
 		return fmt.Errorf("the draft doesn't validate yet, so finish it by hand: %w", err)

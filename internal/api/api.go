@@ -239,6 +239,10 @@ type Options struct {
 	Doctor func(ctx context.Context) (DoctorReport, error)
 	// DNSRecords turns on Caddy's DNS records for a zone and commits it.
 	DNSRecords func(ctx context.Context, zone, by string) (DNSRecordsResult, error)
+	// IngressIPv6 checks that the ingress network can be given IPv6 and
+	// starts recreating it so, in the background. Errors: InvalidError (it
+	// can't, or has IPv6), ErrBusy.
+	IngressIPv6 func(ctx context.Context, by string) error
 	// Channels names fleet.yaml's notification channels; TestChannel sends
 	// one a test message (ErrNoChannel for an unknown name).
 	Channels    func() ([]string, error)
@@ -524,6 +528,7 @@ func Handler(o Options) http.Handler {
 	registerSBOM(mux, o, l)
 	registerDoctor(mux, o, l)
 	registerDNSRecords(mux, o, l)
+	registerIngressIPv6(mux, o, l)
 	registerUsers(mux, o, l)
 	registerRender(mux, o, l)
 	registerMatch(mux, o, l)

@@ -1049,6 +1049,23 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "409": { description: The Caddy stack has uncommitted changes on the server }
         "422": { description: "Why not: no Caddy here, no DNS provider, a template without the option, or a zone that isn't one" }
+  /api/v1/network/ipv6:
+    post:
+      tags: [server]
+      operationId: ingressIPv6
+      summary: Give the ingress network IPv6
+      description: >-
+        As nepfleet doctor --fix ipv6: recreates the ingress network with IPv6, so
+        Caddy can keep AAAA records and sees IPv6 clients as they are. Its containers
+        are disconnected and connected again with their aliases, and Caddy restarts:
+        the sites are away for a few seconds. It checks the network, answers, and
+        starts a second later, as the answer may pass through Caddy; run the doctor
+        again to see the result.
+      responses:
+        "202": { description: Started }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "422": { description: "Why not: no ingress network, one with IPv6 already, or a Swarm network" }
+        "503": { description: Another fleet operation runs }
   /api/v1/doctor:
     get:
       tags: [server]
@@ -2340,7 +2357,7 @@ components:
         status: { type: string, enum: [ok, warn, fail] }
         detail: { type: string }
         fix: { type: string }
-        action: { type: string, enum: [dns-records, key-backup, mirror], description: "A fix the app can start: dns-records is POST /api/v1/dns-records, key-backup is POST /api/v1/key/backup (which records the copy), mirror is the mirror setup (POST /api/v1/mirror/remotes, then POST /api/v1/mirror)" }
+        action: { type: string, enum: [dns-records, key-backup, mirror, ipv6], description: "A fix the app can start: dns-records is POST /api/v1/dns-records, key-backup is POST /api/v1/key/backup (which records the copy), mirror is the mirror setup (POST /api/v1/mirror/remotes, then POST /api/v1/mirror), ipv6 is POST /api/v1/network/ipv6" }
     NotifyRoute:
       type: object
       required: [channels, events, stacks]
