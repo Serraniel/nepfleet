@@ -258,7 +258,7 @@ func loadChecked(dir string) (*template.Template, error) {
 	if err != nil {
 		return nil, err
 	}
-	return t, t.Validate()
+	return t, t.ValidateForPublishing()
 }
 
 func findTemplates(roots []string) ([]string, error) {
