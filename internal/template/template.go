@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"go.yaml.in/yaml/v3"
 )
@@ -252,6 +253,22 @@ type Step struct {
 	Run     []string `yaml:"run"`
 	Deploy  bool     `yaml:"deploy"`
 	Wait    string   `yaml:"wait"` // healthy
+	// Timeout is how long the step may take, as a Go duration (30m): a
+	// deploy step's health wait, when longer than the apply's --wait, or an
+	// upper bound on a run step.
+	Timeout string `yaml:"timeout"`
+}
+
+// MaxStepTimeout bounds a migration step's timeout.
+const MaxStepTimeout = 24 * time.Hour
+
+// StepTimeout is the step's timeout, 0 without one. Validate has checked it.
+func (s Step) StepTimeout() time.Duration {
+	d, err := time.ParseDuration(s.Timeout)
+	if err != nil || d <= 0 {
+		return 0
+	}
+	return min(d, MaxStepTimeout)
 }
 
 var (

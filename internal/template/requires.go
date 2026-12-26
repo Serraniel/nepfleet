@@ -119,6 +119,11 @@ var (
 		{"spec.inputs[].helpFrom", "0.4.0", func(s *Spec) bool {
 			return slices.ContainsFunc(s.Inputs, func(in Input) bool { return in.HelpFrom != "" || len(in.Help) > 0 })
 		}},
+		{"spec.migrations[].steps[].timeout", "0.4.0", func(s *Spec) bool {
+			return slices.ContainsFunc(s.Migrations, func(m Migration) bool {
+				return slices.ContainsFunc(m.Steps, func(st Step) bool { return st.Timeout != "" })
+			})
+		}},
 		{"spec.files[].keep", "0.2.0", func(s *Spec) bool {
 			return slices.ContainsFunc(s.Files, func(f File) bool { return f.Keep })
 		}},

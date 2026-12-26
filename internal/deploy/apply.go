@@ -195,7 +195,7 @@ func Apply(ctx context.Context, r Runner, p *Plan, out *render.Output, o Options
 	}
 	if err == nil {
 		prog.next("pull, start and wait until healthy")
-		err = up(ctx, r, p.Stack, p.Mode, p.Dir, pins, o.WaitTimeout, out)
+		err = up(ctx, r, p.Stack, p.Mode, p.Dir, pins, o.Migration.healthWait(o.WaitTimeout), out)
 	}
 	if err == nil && o.Migration != nil {
 		prog.next("migration steps after the update")

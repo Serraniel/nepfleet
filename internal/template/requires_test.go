@@ -59,6 +59,8 @@ var (
 		"spec.generate[].from":   "spec.generate[].kind " + KindBcrypt,
 		"spec.oidc":              "spec.oidc",
 		"spec.requires":          "spec.requires",
+
+		"spec.migrations[].steps[].timeout": "spec.migrations[].steps[].timeout",
 	}
 )
 
