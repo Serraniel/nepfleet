@@ -72,6 +72,10 @@ func probeFree(ctx context.Context, e Env, root string) (uint64, error) {
 // /etc/hostname and /etc/hosts. The hostname itself is often set by hand.
 var containerID = regexp.MustCompile(`/containers/([0-9a-f]{64})/`)
 
+// OwnImage returns the image ID of the container nepfleet runs in, or "":
+// an image that is always there, for short-lived probe containers.
+func OwnImage(ctx context.Context, e Env) string { return ownImage(ctx, e) }
+
 // ownImage returns the image ID of the container nepfleet runs in, or "".
 func ownImage(ctx context.Context, e Env) string {
 	if !e.InContainer {

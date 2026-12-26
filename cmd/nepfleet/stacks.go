@@ -1858,8 +1858,20 @@ func cmdDoctor(args []string, stdout, stderr io.Writer) error {
 	security := fs.Bool("security", false, "check this host's security instead: SSH, firewall, exposed ports, updates, Docker")
 	asJSON := fs.Bool("json", false, "print the checks (or with --security the findings) as JSON")
 	notifyNew := fs.Bool("notify", false, "with --security: send new problems to the fleet's notification channels")
+	fix := fs.String("fix", "", "fix what a check found: "+IPv6Fix+" (gives the ingress network IPv6; the sites are away for a few seconds)")
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+	switch *fix {
+	case "":
+	case IPv6Fix:
+		e, err := c.open()
+		if err != nil {
+			return err
+		}
+		return fixIngressIPv6(context.Background(), deploy.Docker{}, e, stdout)
+	default:
+		return fmt.Errorf("--fix: %q isn't a fix doctor knows (%s)", *fix, IPv6Fix)
 	}
 	if *security {
 		return localSecurity(c, *asJSON, *notifyNew, stdout)
@@ -2031,6 +2043,9 @@ func doctorChecks(c common) ([]doctor.Check, int, error) {
 			Fix: "commit it (rollbacks and edits from the app need a commit): git -C " + e.fleet.Dir + " add -A && git -C " + e.fleet.Dir + " commit -m 'chore: the fleet repository'"})
 	}
 	checks = append(checks, backupChecks(e, c.stateDir, in.KeyFromEnv)...)
+	if ch, ok := ipv6Check(context.Background(), deploy.Docker{}, e); ok {
+		checks = append(checks, ch)
+	}
 	for _, err := range renderErrs {
 		checks = append(checks, doctor.Check{Name: "Stacks", Status: doctor.Fail, Detail: err.Error(), Fix: "fix the stack, then run doctor again"})
 	}

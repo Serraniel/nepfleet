@@ -528,6 +528,15 @@ func ensureNetwork(ctx context.Context, r Runner, name string, swarm, internal b
 	if internal {
 		args = append(args, "--internal")
 	}
+	// The ingress network of a Compose host has IPv6 (Docker picks a ULA
+	// subnet): Caddy then reaches out over IPv6 as the host, so it can keep
+	// AAAA records, and sees IPv6 clients as they are. A daemon that refuses
+	// gets the network without it, as before.
+	if !swarm && !internal {
+		if _, err := r.Run(ctx, "", append(append(args, "--ipv6"), name)...); err == nil {
+			return nil
+		}
+	}
 	_, err := r.Run(ctx, "", append(args, name)...)
 	return err
 }
