@@ -86,7 +86,8 @@ func BootstrapPlan(r *Report, ingress string) ([]Step, error) {
 	}
 	// Root even with the group: a group just added only counts from the next login.
 	steps = append(steps, Step{Text: "create the ingress network " + ingress + ", if it is missing", Root: !r.DockerRunning || r.Root,
-		Script: "docker network inspect " + ingress + " >/dev/null 2>&1 || docker network create " + ingress + "\n"})
+		// With IPv6 where the daemon allows it (see deploy.ensureNetwork).
+		Script: "docker network inspect " + ingress + " >/dev/null 2>&1 || docker network create --ipv6 " + ingress + " >/dev/null 2>&1 || docker network create " + ingress + "\n"})
 	if slices.ContainsFunc(steps, func(s Step) bool { return s.Root }) && !r.Root && !r.Sudo && !r.SudoPassword {
 		return steps, errors.New("this needs root: log in as root, or as a user who may use sudo")
 	}
