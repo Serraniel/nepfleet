@@ -9,6 +9,7 @@ nepfleet rollback --last-good --all          # every stack of this host that has
 nepfleet verify                              # what runs is what the repository says
 ```
 
+- **It acts at once:** like `nepfleet apply`, it asks first only for stacks with `apply: manual` and for destructive changes. Other stacks are restored, committed and applied right away, and `--all` does that for each of them. To look first, run `nepfleet history <stack>`, then `git diff <commit> -- <the stack's directory>`. `--no-apply` commits without applying, but the reconcile loop then applies the commit to stacks that aren't manual.
 - **What comes back:** the stack's directory as it was: compose file or template version, values, secrets, and the exact image digests from `lock.yaml`. Settings in `fleet.yaml` stay as they are now.
 - **Data doesn't:** volumes aren't in Git. If a data migration ran since, the rollback refuses. Go back with `--confirm`, then put back the backup from before the migration with [`nepfleet restore`](backups.md).
 - **No marked version yet:** a new stack needs its first 24 stable hours. Until then, pick a commit yourself: `nepfleet rollback vaultwarden <commit>`. Without a commit, it goes back to the version before the newest change. A template move by NepFleet (`chore(<stack>): template a → b`) and the record of its apply count as one change.
