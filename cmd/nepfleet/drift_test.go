@@ -147,6 +147,22 @@ func TestReconcileDrift(t *testing.T) {
 		t.Errorf("not settled after recording:\n%s", out)
 	}
 
+	// Nor without its whole working directory (D14: derived): the files are
+	// written again, and the containers stay.
+	work := deploy.StackDir(c.stateDir, "web")
+	if err := os.Rename(work, work+".lost"); err != nil {
+		t.Fatal(err)
+	}
+	if out := round(); !strings.Contains(out, "recorded it") || id("web") != web {
+		t.Errorf("a running stack without its directory:\n%s", out)
+	}
+	if _, err := os.Stat(filepath.Join(work, "compose.yaml")); err != nil {
+		t.Errorf("the files weren't written again: %v", err)
+	}
+	if out := round(); strings.Contains(out, "web") || id("web") != web {
+		t.Errorf("not settled after its directory came back:\n%s", out)
+	}
+
 	// One that differs waits for a person.
 	if err := os.Remove(manifest); err != nil {
 		t.Fatal(err)
