@@ -215,7 +215,21 @@ func runUpdates(ctx context.Context, c common, names []string, now bool, wait ti
 				e.emit(n, stdout, notify.Event{Name: "update.available", Severity: notify.Info, Stack: name, Title: name + " has updates", Message: summary})
 			}
 		case updateWait:
-			fmt.Fprintf(stdout, "%s: %s, waiting for the update window or for its folder to be committed\n", name, summary)
+			why := "outside the update window"
+			if strings.TrimSpace(status) != "" {
+				why = "its folder has uncommitted changes"
+			}
+			fmt.Fprintf(stdout, "%s: %s, waiting: %s\n", name, summary, why)
+			// Once per summary, as available: the app shows why an update
+			// that would apply by itself hasn't yet.
+			first, err := notifiedOnce(e.stateDir, name+" (waiting)", summary)
+			if err != nil {
+				fmt.Fprintf(stderr, "%s: ⚠ %v\n", name, err)
+			}
+			if first {
+				e.emit(n, stdout, notify.Event{Name: "update.waiting", Severity: notify.Info, Stack: name,
+					Title: name + " has updates waiting", Message: summary + "; waiting: " + why})
+			}
 		case updateApply:
 			fmt.Fprintf(stdout, "%s: %s; updating\n", name, summary)
 			// Never by itself: anything that needs someone to say yes waits for them.
