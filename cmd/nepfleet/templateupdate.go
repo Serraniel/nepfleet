@@ -14,6 +14,7 @@ import (
 	"go.yaml.in/yaml/v3"
 
 	"github.com/Serraniel/nepfleet/internal/fleet"
+	"github.com/Serraniel/nepfleet/internal/lock"
 	"github.com/Serraniel/nepfleet/internal/notify"
 	"github.com/Serraniel/nepfleet/internal/template"
 )
@@ -26,6 +27,31 @@ type templateUpdate struct {
 	tooNew *template.NeedsNewerError
 	// tpl is the newer version, when this NepFleet can load it.
 	tpl *template.Template
+	// revision: the same version (from == to) with other files at this
+	// source commit, such as an image updated within its track.
+	revision string
+}
+
+// newerRevision finds the source's current commit when the stack's template
+// files changed there without a new version: what template authors and
+// Dependabot do for an image within its track. None (nil) otherwise.
+func (e *env) newerRevision(s *fleet.Stack) (*templateUpdate, error) {
+	ref := s.Spec.Template
+	l, err := lock.Load(s.Dir)
+	if err != nil || l.Template == nil || l.Template.Source != ref.Source {
+		return nil, nil //nolint:nilerr // no pin to move (yet): the next apply writes one
+	}
+	commit, err := e.resolver.Revised(*ref, l.Template.Commit)
+	if err != nil || commit == "" {
+		return nil, err
+	}
+	tpl, _, err := e.resolver.Template(*ref)
+	if err != nil {
+		// Another version (or none this NepFleet can load) at that
+		// commit: newerTemplate's business.
+		return nil, nil //nolint:nilerr // see above
+	}
+	return &templateUpdate{from: ref.Version, to: ref.Version, sameMajor: true, tpl: tpl, revision: commit}, nil
 }
 
 // newerTemplate finds a newer version of the stack's template in its
