@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -49,11 +50,14 @@ func cmdUpdates(args []string, stdout, stderr io.Writer) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	e.resolverOnce()
-	var all []imageUpdate
+	all := []imageUpdate{}
+	var unchecked []string
 	for _, s := range stacks {
 		found, err := e.stackUpdates(ctx, s)
 		if err != nil {
-			fmt.Fprintf(stderr, "%v\n", err)
+			// Said, and counted: a stack that can't be rendered isn't current.
+			fmt.Fprintf(stderr, "not checked: %v\n", err)
+			unchecked = append(unchecked, s.Metadata.Name)
 			continue
 		}
 		all = append(all, found...)
@@ -61,9 +65,15 @@ func cmdUpdates(args []string, stdout, stderr io.Writer) error {
 	if *asJSON {
 		enc := json.NewEncoder(stdout)
 		enc.SetIndent("", "  ")
-		return enc.Encode(all)
+		if err := enc.Encode(all); err != nil {
+			return err
+		}
+	} else {
+		printUpdates(stdout, all, len(unchecked) > 0)
 	}
-	printUpdates(stdout, all)
+	if len(unchecked) > 0 {
+		return fmt.Errorf("%d of %d stack(s) couldn't be checked: %s", len(unchecked), len(stacks), strings.Join(unchecked, ", "))
+	}
 	return nil
 }
 
@@ -104,7 +114,10 @@ func (e *env) checkImage(ctx context.Context, stack, img string, tracks map[stri
 	}
 	cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	if tags, err := e.reg.Tags(cctx, ref); err == nil {
+	if tags, err := e.reg.Tags(cctx, ref); err != nil {
+		// Said: without the tags, newer versions can't be known.
+		u.Error = "couldn't list its tags: " + err.Error()
+	} else {
 		next, newest := track.Next(ref.Tag, tags, track.Track(u.Track))
 		if next != "" && next != ref.Tag {
 			u.Next = next
@@ -117,7 +130,7 @@ func (e *env) checkImage(ctx context.Context, stack, img string, tracks map[stri
 		d, err := e.reg.Digest(cctx, ref)
 		switch {
 		case err != nil:
-			u.Error = err.Error()
+			u.Error = strings.TrimPrefix(u.Error+"; ", "; ") + err.Error()
 		case d != pinned:
 			u.Rebuilt = true
 		}
@@ -125,7 +138,9 @@ func (e *env) checkImage(ctx context.Context, stack, img string, tracks map[stri
 	return u
 }
 
-func printUpdates(w io.Writer, all []imageUpdate) {
+// printUpdates lists what's newer. With partial, some stacks weren't checked,
+// so "current" is only said of the others.
+func printUpdates(w io.Writer, all []imageUpdate, partial bool) {
 	found := false
 	for _, u := range all {
 		var notes []string
@@ -150,7 +165,13 @@ func printUpdates(w io.Writer, all []imageUpdate) {
 			fmt.Fprintf(w, "  %s\n", n)
 		}
 	}
-	if !found {
+	switch {
+	case found:
+	case partial && len(all) == 0:
+		fmt.Fprintln(w, "no stack could be checked")
+	case partial:
+		fmt.Fprintln(w, "the images of the stacks that could be checked are current")
+	default:
 		fmt.Fprintln(w, "all images are current")
 	}
 }
