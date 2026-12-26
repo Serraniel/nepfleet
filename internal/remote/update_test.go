@@ -127,4 +127,8 @@ func TestDoctorDNSAction(t *testing.T) {
 	if len(got) != 3 || got[0].Action != "ipv6" || got[1].Action != "" || got[2].Action != "" {
 		t.Errorf("ipv6: %+v", got)
 	}
+	got = parseDoctor([]byte(`[{"name":"Key copy","status":"warn","detail":"x","action":"key-backup"},{"name":"Disk","status":"warn","detail":"z","action":"key-backup"}]`))
+	if len(got) != 2 || got[0].Action != "key-backup" || got[1].Action != "" {
+		t.Errorf("key-backup: %+v", got)
+	}
 }
