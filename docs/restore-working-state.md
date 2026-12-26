@@ -11,6 +11,7 @@ nepfleet verify                              # what runs is what the repository 
 
 - **What comes back:** the stack's directory as it was: compose file or template version, values, secrets, and the exact image digests from `lock.yaml`. Settings in `fleet.yaml` stay as they are now.
 - **Data doesn't:** volumes aren't in Git. If a data migration ran since, the rollback refuses. Go back with `--confirm`, then put back the backup from before the migration with [`nepfleet restore`](backups.md).
-- **No marked version yet:** a new stack needs its first 24 stable hours. Until then, pick a commit yourself: `nepfleet rollback vaultwarden <commit>`.
+- **No marked version yet:** a new stack needs its first 24 stable hours. Until then, pick a commit yourself: `nepfleet rollback vaultwarden <commit>`. Without a commit, it goes back to the version before the newest change; NepFleet's records of applies (`chore(<stack>): record the apply`) count as part of the change they follow.
+- **It stays rolled back:** while the newest change to the stack is the rollback, `nepfleet serve` doesn't move it to a newer template version or revision by itself; a newer version is announced once instead. Your next commit to the stack, such as setting `spec.template.version`, ends that. Images rebuilt under the same tag are still taken (`updates: auto`).
 - **Settings:** `nepfleet serve --known-good-after 48h` waits longer, `0` turns marking off. It needs the reconcile loop (`--reconcile`), which is on by default.
 - **The marks are git tags**, `good/<stack>/<date>-<commit>`. Delete one with `git tag -d` if a version turned out bad after all.

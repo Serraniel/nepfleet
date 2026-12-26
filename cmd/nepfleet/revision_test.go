@@ -125,4 +125,94 @@ func TestReconcileTakesANewerRevision(t *testing.T) {
 	if strings.Contains(log.String(), "newer revision") {
 		t.Errorf("metadata taken again:\n%s", log.String())
 	}
+
+	// A rollback to the old image stays: reconcile doesn't take the newer
+	// revision again until a person changes the stack.
+	e, err := c.open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := tgit(t, dir, "log", "--format=%H", "-n1", "--grep=^lock$")
+	log.Reset()
+	if err := e.rollback(c, "web", old, rollbackOptions{yes: true, confirm: true}, &log, &log); err != nil {
+		t.Fatalf("rollback: %v\n%s", err, log.String())
+	}
+	if got := image(); got != "nginx:1.28-alpine" {
+		t.Fatalf("rolled back to %q", got)
+	}
+	tgit(t, dir, "add", "-A")
+	tgit(t, dir, "commit", "-qm", "chore(web): record the apply", "--no-verify", "--allow-empty")
+	for range 2 {
+		log.Reset()
+		r.once(ctx)
+		if strings.Contains(log.String(), "newer revision") || image() != "nginx:1.28-alpine" {
+			t.Fatalf("the rollback was undone:\n%s", log.String())
+		}
+	}
+	// Its image updates (a rebuilt tag) keep the template pin too.
+	before = pin()
+	log.Reset()
+	if err := runApply(ctx, c, []string{"web"}, applyOptions{yes: true, wait: applyWait, updateLock: true, keepPin: rolledBack(e, mustStack(t, e, "web"))}, &log, &log); err != nil {
+		t.Fatalf("%v\n%s", err, log.String())
+	}
+	if got := pin(); got != before || image() != "nginx:1.28-alpine" {
+		t.Fatalf("an image update undid the rollback (pin %s):\n%s", got, log.String())
+	}
+	tgit(t, dir, "add", "-A")
+	tgit(t, dir, "commit", "-qm", "chore(web): record the apply", "--no-verify", "--allow-empty")
+
+	// A person changes the stack: it takes updates again.
+	raw, err := os.ReadFile(filepath.Join(st, "stack.yaml")) //nolint:gosec // the test's fleet
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(st, "stack.yaml"), append(raw, []byte("# checked\n")...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tgit(t, dir, "commit", "-qam", "web: checked", "--no-verify")
+	log.Reset()
+	r.once(ctx)
+	if !strings.Contains(log.String(), "newer revision") || image() != "nginx:1.29-alpine" {
+		t.Fatalf("not taken after a change:\n%s", log.String())
+	}
+
+	// The same for a new version: rolled back, it stays, and says why.
+	version := func(v string) {
+		t.Helper()
+		f := filepath.Join(src, "apps", "app", "template.yaml")
+		raw, err := os.ReadFile(f) //nolint:gosec // the test's template
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(f, []byte(strings.Replace(string(raw), "version: 1.0.0", "version: "+v, 1)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		tgit(t, src, "-c", "user.name=t", "-c", "user.email=t@example.test", "-c", "commit.gpgsign=false", "commit", "-qam", v, "--no-verify")
+	}
+	version("1.1.0")
+	log.Reset()
+	r.once(ctx)
+	if !strings.Contains(log.String(), "template app 1.0.0 → 1.1.0") {
+		t.Fatalf("not moved:\n%s", log.String())
+	}
+	tgit(t, dir, "add", "-A")
+	tgit(t, dir, "commit", "-qm", "chore(web): record the apply", "--no-verify", "--allow-empty")
+	log.Reset()
+	if err := e.rollback(c, "web", "", rollbackOptions{yes: true, confirm: true}, &log, &log); err != nil {
+		t.Fatalf("rollback: %v\n%s", err, log.String())
+	}
+	tgit(t, dir, "add", "-A")
+	tgit(t, dir, "commit", "-qm", "chore(web): record the apply", "--no-verify", "--allow-empty")
+	log.Reset()
+	r.once(ctx)
+	if strings.Contains(log.String(), "→ 1.1.0") || !strings.Contains(log.String(), "was rolled back") {
+		t.Errorf("version after a rollback:\n%s", log.String())
+	}
+	if raw, _ := os.ReadFile(filepath.Join(st, "stack.yaml")); !strings.Contains(string(raw), "version: 1.0.0") { //nolint:gosec // the test's fleet
+		t.Errorf("stack.yaml: %s", raw)
+	}
+
+	if !rolledBack(e, mustStack(t, e, "web")) {
+		t.Error("not seen as rolled back")
+	}
 }
