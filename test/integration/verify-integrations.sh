@@ -41,7 +41,8 @@ clean() { # WHAT: within three minutes
 apply; clean "Caddy, Homepage and Uptime Kuma know each other's labels"
 
 feeds="vi-caddy-socket-proxy-1 vi-homepage-socket-proxy-1 vi-kuma-autokuma-1"
-docker stop -t 2 $feeds >/dev/null
+page=vi-kuma-status-page-1
+docker stop -t 2 $feeds $page >/dev/null
 stack vi-probe '  apply: auto'
 cat > stacks/vi-probe/compose.yaml <<EOF
 services:
@@ -66,5 +67,14 @@ for want in "web: Caddy has no route for probe.example.test" "web: Homepage has 
   echo "ok   found: $want"
 done
 docker start $feeds >/dev/null
+want="web: Uptime Kuma's status page doesn't list Probe"
+for _ in $(seq 24); do
+  "$NF" verify > "$T/out" 2>&1 || true
+  if grep -qF "$want" "$T/out"; then break; fi
+  sleep 5
+done
+grep -qF "$want" "$T/out" || { cat "$T/out"; fail "verify doesn't say: $want"; }
+echo "ok   found: $want"
+docker start $page >/dev/null
 clean "once they read labels again"
 echo PASS

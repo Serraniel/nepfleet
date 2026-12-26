@@ -25,7 +25,8 @@ type integration struct {
 	template string
 	// wants are the names service labels ask it for.
 	wants func(labels map[string]string) []string
-	// has are the names it knows.
+	// has are the names it knows. False: it knows the name, but its status
+	// page doesn't list it.
 	has func(ctx context.Context, e *env, r deploy.Runner, s *fleet.Stack) (map[string]bool, error)
 	// missing says that it doesn't have a name.
 	missing string
@@ -62,9 +63,14 @@ func (e *env) verifyIntegrations(ctx context.Context, r deploy.Runner, labels ma
 			for stack, services := range labels {
 				for service, l := range services {
 					for _, name := range in.wants(l) {
-						if !has[name] {
-							found[stack] = append(found[stack], deploy.Finding{Service: service, Kind: deploy.FindingIntegration, Detail: fmt.Sprintf(in.missing, name)})
+						why := in.missing
+						if listed, known := has[name]; known {
+							if listed || slices.Contains(kumaGroups(l), name) {
+								continue
+							}
+							why = "Uptime Kuma's status page doesn't list %s"
 						}
+						found[stack] = append(found[stack], deploy.Finding{Service: service, Kind: deploy.FindingIntegration, Detail: fmt.Sprintf(why, name)})
 					}
 				}
 			}
@@ -120,6 +126,37 @@ func kumaMonitors(labels map[string]string) []string {
 	return out
 }
 
+// kumaGroups are the names of the group monitors among kumaMonitors. The
+// status page leaves them out, as they only repeat their members.
+func kumaGroups(labels map[string]string) []string {
+	var out []string
+	for k, v := range labels {
+		if p := strings.Split(k, "."); len(p) == 4 && p[0] == "kuma" && p[2] == "group" && p[3] == "name" {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
+// statusPage is the slug of the page an uptime-kuma stack keeps listing every
+// monitor NepFleet deployed, or "" when it has none.
+func (e *env) statusPage(s *fleet.Stack) (string, error) {
+	tpl, err := e.pinnedTemplate(s)
+	if err != nil {
+		return "", err
+	}
+	for _, in := range tpl.Spec.Inputs {
+		if in.Name != "STATUS_PAGE" {
+			continue
+		}
+		if v, ok := s.Spec.Values[in.Name]; ok {
+			return strings.TrimSpace(v.Literal), nil
+		}
+		return in.Default, nil
+	}
+	return "", nil // a template version from before it kept one
+}
+
 // askCaddy reads the host names in the configuration Caddy runs, from its
 // admin API, which only answers inside the container.
 func askCaddy(ctx context.Context, _ *env, r deploy.Runner, s *fleet.Stack) (map[string]bool, error) {
@@ -159,7 +196,8 @@ func askHomepage(ctx context.Context, _ *env, r deploy.Runner, s *fleet.Stack) (
 	return has, nil
 }
 
-// askKuma reads the names of Kuma's monitors. AutoKuma (since 1.0) keeps
+// askKuma reads the names of Kuma's monitors, and which of them its status
+// page lists. AutoKuma (since 1.0) keeps
 // which ones it made in its own database: they carry no tag that says so.
 func askKuma(ctx context.Context, e *env, r deploy.Runner, s *fleet.Stack) (map[string]bool, error) {
 	kumas, err := e.kumas()
@@ -198,11 +236,32 @@ func askKuma(ctx context.Context, e *env, r deploy.Runner, s *fleet.Stack) (map[
 	if err != nil {
 		return nil, err
 	}
+	slug, err := e.statusPage(s)
+	if err != nil {
+		return nil, fmt.Errorf("its status page: %w", err)
+	}
+	var listed []int
+	if slug != "" {
+		// Without the page, nothing is listed.
+		if listed, err = c.StatusPageMonitors(ctx, slug); err != nil && !strings.HasSuffix(err.Error(), "HTTP 404") {
+			return nil, err
+		}
+	}
+	return onStatusPage(monitors, slug, listed), nil
+}
+
+// onStatusPage says for each monitor whether the status page lists it, or
+// doesn't have to: only what NepFleet tagged goes there by itself.
+func onStatusPage(monitors []kuma.Monitor, slug string, listed []int) map[string]bool {
 	has := map[string]bool{}
 	for _, m := range monitors {
-		has[m.Name] = true
+		ours := false
+		for _, t := range m.Tags {
+			ours = ours || t.Name == kuma.MatchTag
+		}
+		has[m.Name] = has[m.Name] || slug == "" || !ours || slices.Contains(listed, m.ID)
 	}
-	return has, nil
+	return has
 }
 
 // getInside fetches a URL from inside the container of a stack's service.
