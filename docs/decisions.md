@@ -43,3 +43,11 @@ One URL format covers Discord, Slack, Telegram, Matrix, Teams, ntfy, Gotify, e-m
 
 ## D12 Sign-on through a provider in the fleet
 One OpenID Connect provider per fleet, run as a stack (Pocket ID first). NepFleet registers a client per stack through the provider's admin API, keeps the client secret encrypted with the stack's other secrets, and fills the `NEPFLEET_OIDC_*` built-ins. How a stack signs in is a stack setting (`spec.signOn`), not a template input, because NepFleet acts on it. Planning asks the provider what is missing, so a provider that can't be reached holds the stack instead of applying it against a client that may not exist. Details are in [sign-on](sign-on.md).
+
+## D14 No truth of its own: Git is desired, Docker is actual
+The fleet repository says what should run, Docker what does. NepFleet reconciles in one direction, and what it writes to `<state>` is one of three things:
+- **Derived**, and made again when it is missing: a stack's rendered files and its record (`.nepfleet/manifest.json`). If the record is lost while the stack runs, the loop compares the containers with the repository and records them again without touching them. When a template has migrations, the version its data is at comes from the revision of `lock.yaml` whose digests run; if none matches, a person has to confirm. A stack that still runs an older version isn't treated as new, because that would skip its migration.
+- **A cache**, safe to delete: `sbom/`, `updates/notified.json`, `sbom/notified.json`, `security/problems.json` and `notify/` (at worst a message is sent once more), `api/acme` (certificates are requested again), template clones and `locks/`.
+- **Not derivable, so it needs a backup:** `api/tokens.json`, `api/token.key` and `api/users.json` (tokens and passkeys must not be in Git), relative bind mounts under `stacks/<name>/` (the stacks' own data), `removed/` (backups of removed stacks), and `events/` (history; nothing is decided from it).
+
+In memory, the server only remembers which plans it announced. After a restart it tries and announces those once more. The only writes to Git are a person's actions and what an apply records (`lock.yaml`, generated secrets), never what Docker happens to run. Commits aren't put on containers as labels: that changes compose's hash, and every commit would recreate every container.
