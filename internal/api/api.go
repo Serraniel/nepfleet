@@ -165,6 +165,8 @@ type Options struct {
 	Updates func(ctx context.Context, stack string) ([]ImageUpdate, error)
 	// Containers lists a stack's containers (Compose) or tasks (Swarm).
 	Containers ContainersFunc
+	// Verify compares what Docker runs of a stack with the repository.
+	Verify VerifyFunc
 	// ServiceAction restarts, stops or starts one service of a stack.
 	ServiceAction ServiceActionFunc
 	// Logs returns the last lines of one of a stack's containers.
@@ -497,6 +499,7 @@ func Handler(o Options) http.Handler {
 	registerAlerts(mux, o, l)
 	registerUpdates(mux, o, l)
 	registerContainers(mux, o, l)
+	registerVerify(mux, o, l)
 	registerLogs(mux, o, l)
 	registerMaintenance(mux, o, l)
 	registerEdit(mux, o, l)

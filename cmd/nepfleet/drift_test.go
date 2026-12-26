@@ -5,12 +5,14 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/Serraniel/nepfleet/internal/api"
 	"github.com/Serraniel/nepfleet/internal/deploy"
 )
 
@@ -62,6 +64,43 @@ func TestReconcileDrift(t *testing.T) {
 	}
 	apply()
 	side := id("side")
+	// The API says what nepfleet verify does.
+	verify := func() *api.StackVerify {
+		t.Helper()
+		v, err := verifyAPI(ctx, c, "web")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	if v := verify(); !v.Clean || len(v.Findings) != 0 || v.Commit == "" {
+		t.Errorf("after an apply: %+v", v)
+	}
+	docker("stop", "-t", "0", side)
+	if v := verify(); v.Clean || len(v.Findings) != 1 || v.Findings[0].Service != "side" || v.Findings[0].Kind != deploy.FindingHealth {
+		t.Errorf("a stopped container: %+v", v)
+	}
+	docker("start", side)
+	if _, err := verifyAPI(ctx, c, "nope"); !errors.Is(err, api.ErrNotFound) {
+		t.Errorf("an unknown stack: %v", err)
+	}
+	other := c
+	other.host = "elsewhere"
+	if v, err := verifyAPI(ctx, other, "web"); err != nil || !v.Clean {
+		t.Errorf("target local on any host: %+v, %v", v, err)
+	}
+	y := filepath.Join(st, "stack.yaml")
+	was, _ := os.ReadFile(y) //nolint:gosec // the test's own file
+	if err := os.WriteFile(y, bytes.Replace(was, []byte("target: local"), []byte("target: nas"), 1), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var invalid *api.UnplannableError
+	if _, err := verifyAPI(ctx, c, "web"); !errors.As(err, &invalid) || !strings.Contains(invalid.Reason, "nas") {
+		t.Errorf("a stack of another host: %v", err)
+	}
+	if err := os.WriteFile(y, was, 0o600); err != nil {
+		t.Fatal(err)
+	}
 
 	// A removed container comes back in the second round.
 	docker("rm", "-f", id("web"))
