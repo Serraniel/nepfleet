@@ -25,7 +25,9 @@ func TestUnlockRetriesTunnel(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(dir) })
 	f := &fakeRemote{cut: make(chan struct{}), mintErr: &remote.LockedKeyError{Keys: []string{"/home/me/.ssh/id_rsa"}}}
-	s := &Server{Dir: dir, Connector: f, RetryAfter: time.Hour,
+	// Retries wait an hour, so only the kick can bring the tunnel up in time;
+	// checks are quick, or the first one (5s by default) races waitFor.
+	s := &Server{Dir: dir, Connector: f, RetryAfter: time.Hour, PollEvery: 10 * time.Millisecond,
 		Probe: func(_ context.Context, tg remote.Target) (*remote.Report, error) {
 			return &remote.Report{Kernel: "Linux", Target: tg.String(), NepFleetRunning: true}, nil
 		}}
