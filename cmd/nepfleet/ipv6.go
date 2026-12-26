@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"maps"
 	"os/exec"
 	"slices"
@@ -16,11 +17,13 @@ import (
 
 	"github.com/Serraniel/neptide/pkg/snapshot"
 
+	"github.com/Serraniel/nepfleet/internal/api"
 	"github.com/Serraniel/nepfleet/internal/deploy"
 	"github.com/Serraniel/nepfleet/internal/doctor"
 )
 
-// IPv6Fix is what nepfleet doctor --fix takes for the IPv6 check.
+// IPv6Fix is what nepfleet doctor --fix takes for the IPv6 check, and the
+// doctor's action for it (POST /api/v1/network/ipv6).
 const IPv6Fix = "ipv6"
 
 // ipv6Probe is an address on the internet the host's route to which says
@@ -167,6 +170,48 @@ func ipv6Check(ctx context.Context, r deploy.Runner, e *env) (doctor.Check, bool
 	return doctor.Check{Name: "IPv6", Status: doctor.Warn,
 		Detail: fmt.Sprintf("this host has IPv6 (%s), but %s doesn't: Caddy can't keep AAAA records, and sees IPv6 clients as Docker's proxy", addr, name),
 		Fix:    "nepfleet doctor --fix " + IPv6Fix + " (recreates the network; the sites are away for a few seconds)"}, true
+}
+
+// ipv6API is POST /api/v1/network/ipv6: it checks that the ingress network
+// can take IPv6, then recreates it a second later in the background, as the
+// fix restarts Caddy, which the answer may pass through. The result goes to
+// the server's log; the app runs the doctor again to see it.
+func ipv6API(c common, by string) error {
+	if !apiMu.TryLock() {
+		return api.ErrBusy
+	}
+	e, err := c.open()
+	if err != nil {
+		apiMu.Unlock()
+		return err
+	}
+	ctx := context.Background()
+	r := deploy.Docker{}
+	n, err := inspectIngress(ctx, r, e.fleet.Spec.IngressNetwork)
+	switch {
+	case err != nil:
+		apiMu.Unlock()
+		return api.InvalidError{Reason: "no ingress network " + e.fleet.Spec.IngressNetwork + " on this host"}
+	case n.EnableIPv6:
+		apiMu.Unlock()
+		return api.InvalidError{Reason: e.fleet.Spec.IngressNetwork + " has IPv6 already"}
+	case n.Driver != "bridge":
+		apiMu.Unlock()
+		return api.InvalidError{Reason: e.fleet.Spec.IngressNetwork + " is a " + n.Driver + " network: only a Compose host's network is recreated"}
+	}
+	go func() {
+		defer apiMu.Unlock()
+		time.Sleep(time.Second)
+		var out strings.Builder
+		ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+		defer cancel()
+		if err := fixIngressIPv6(ctx, r, e, &out); err != nil {
+			log.Printf("api: IPv6 for %s, asked by %q, failed: %v", e.fleet.Spec.IngressNetwork, by, err)
+			return
+		}
+		log.Printf("api: %s", strings.ReplaceAll(strings.TrimSpace(out.String()), "\n", "; "))
+	}()
+	return nil
 }
 
 // endpoint is how a container is attached to the ingress network.

@@ -123,4 +123,8 @@ func TestDoctorDNSAction(t *testing.T) {
 	if len(got) != 3 || got[0].Action != "dns-records" || got[1].Action != "" || got[2].Action != "" {
 		t.Errorf("%+v", got)
 	}
+	got = parseDoctor([]byte(`[{"name":"IPv6","status":"warn","detail":"x","action":"ipv6"},{"name":"IPv6","status":"ok","detail":"y","action":"ipv6"},{"name":"Disk","status":"warn","detail":"z","action":"ipv6"}]`))
+	if len(got) != 3 || got[0].Action != "ipv6" || got[1].Action != "" || got[2].Action != "" {
+		t.Errorf("ipv6: %+v", got)
+	}
 }

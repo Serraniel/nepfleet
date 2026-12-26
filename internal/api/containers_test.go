@@ -149,6 +149,38 @@ func TestDNSRecordsEndpoint(t *testing.T) {
 	}
 }
 
+func TestIngressIPv6Endpoint(t *testing.T) {
+	store := &auth.Store{Dir: t.TempDir()}
+	admin, _, _ := store.Create("admin", auth.ScopeAdmin, nil, time.Hour)
+	edit, _, _ := store.Create("edit", auth.ScopeEdit, nil, time.Hour)
+	var by string
+	refuse := false
+	h := Handler(Options{Tokens: store, IngressIPv6: func(_ context.Context, name string) error {
+		if refuse {
+			return InvalidError{Reason: "nepfleet_ingress has IPv6 already"}
+		}
+		by = name
+		return nil
+	}})
+	post := func(token string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/network/ipv6", nil)
+		req.Header.Set("Authorization", "Bearer "+token)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+	if rec := post(edit); rec.Code == http.StatusAccepted || by != "" {
+		t.Errorf("an edit token recreated the network: %d", rec.Code)
+	}
+	if rec := post(admin); rec.Code != http.StatusAccepted || by != "admin" {
+		t.Errorf("admin: %d %s (by %q)", rec.Code, rec.Body, by)
+	}
+	refuse = true
+	if rec := post(admin); rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), "already") {
+		t.Errorf("refused: %d %s", rec.Code, rec.Body)
+	}
+}
+
 func TestFollowLogs(t *testing.T) {
 	store := &auth.Store{Dir: t.TempDir()}
 	edit, _, _ := store.Create("edit", auth.ScopeEdit, nil, time.Hour)

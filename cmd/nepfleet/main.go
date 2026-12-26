@@ -478,6 +478,7 @@ func serve(args []string, stderr io.Writer) error {
 			}
 			return res, err
 		},
+		IngressIPv6: func(_ context.Context, by string) error { return ipv6API(c, by) },
 		TestChannel: func(_ context.Context, name string) error {
 			return testChannel(c, name)
 		},
