@@ -271,7 +271,29 @@ func (r *reconciler) templateMove(e *env, s *fleet.Stack, synced bool) (moved bo
 		return false, why, nil
 	}
 	if u == nil {
-		return false, "", nil
+		// The same version with other files, such as an image updated
+		// within its track: an auto stack takes it as it takes a new
+		// version, through a plan that moves the pin (--update-lock). There
+		// is nothing to commit in stack.yaml, and nothing to announce for
+		// the rest: nepfleet updates lists the images.
+		if s.Spec.Apply != "auto" || synced {
+			return false, "", nil
+		}
+		if u, err = e.newerRevision(s); err != nil || u == nil {
+			return false, "", err
+		}
+		if missing, err := missingInputs(e, s, u.tpl); err != nil || len(missing) > 0 {
+			if err == nil {
+				why := fmt.Sprintf("Template %s %s has changed and needs a value for %s first; once they are set, the stack takes the change by itself.",
+					s.Spec.Template.Name, u.to, strings.Join(missing, ", "))
+				r.hold(e, name+"#template", u.revision+" needs "+strings.Join(missing, ","), notify.Event{Name: "update.available", Severity: notify.Warning, Stack: name,
+					Title: fmt.Sprintf("%s: template %s needs inputs", name, s.Spec.Template.Name), Message: why})
+				return false, why, nil
+			}
+			return false, "", err
+		}
+		fmt.Fprintf(r.log, "reconcile: %s: template %s %s, newer revision %s\n", name, s.Spec.Template.Name, u.to, short(u.revision))
+		return true, "", nil
 	}
 	if u.tooNew != nil {
 		e.tooOldOnce(s.Spec.Template.Source, u.tooNew, r.log)

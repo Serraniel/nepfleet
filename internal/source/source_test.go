@@ -122,3 +122,59 @@ func TestTemplateAtPinnedCommit(t *testing.T) {
 		t.Errorf("pinned commit: %v", err)
 	}
 }
+
+func TestRevised(t *testing.T) {
+	root := t.TempDir()
+	repo := filepath.Join(root, "catalogue")
+	if err := os.MkdirAll(filepath.Join(repo, "apps", "other"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	run(t, repo, "init", "-q")
+	writeDemo(t, repo, "1.0.0")
+	run(t, repo, "add", "-A")
+	run(t, repo, "commit", "-qm", "one")
+	first := run(t, repo, "rev-parse", "HEAD")
+	// Another template changes: not a revision of demo.
+	if err := os.WriteFile(filepath.Join(repo, "apps", "other", "README.md"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	run(t, repo, "add", "-A")
+	run(t, repo, "commit", "-qm", "other")
+
+	f := &fleet.Fleet{Dir: root}
+	f.Spec.TemplateSources = []fleet.Source{{Name: "official", URL: repo}}
+	ref := fleet.TemplateRef{Source: "official", Name: "demo", Version: "1.0.0"}
+	revised := func() string {
+		t.Helper()
+		got, err := (&Resolver{Fleet: f, Cache: filepath.Join(root, "cache")}).Revised(ref, first)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	if got := revised(); got != "" {
+		t.Errorf("unchanged template: %s", got)
+	}
+	// Dependabot updates its image, and the version stays.
+	compose := filepath.Join(repo, "apps", "demo", "compose.yaml")
+	raw, err := os.ReadFile(compose)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(compose, []byte(strings.Replace(string(raw), "nginx:1.29-alpine", "nginx:1.30-alpine", 1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	run(t, repo, "commit", "-qam", "image")
+	head := run(t, repo, "rev-parse", "HEAD")
+	if got := revised(); got != head {
+		t.Errorf("revised image: %q, want %s", got, head)
+	}
+	// A commit the source doesn't have, and a template it doesn't have.
+	if got, err := (&Resolver{Fleet: f, Cache: filepath.Join(root, "cache")}).Revised(ref, strings.Repeat("ab", 20)); got != "" || err != nil {
+		t.Errorf("unknown commit: %q %v", got, err)
+	}
+	ref.Name = "missing"
+	if got := revised(); got != "" {
+		t.Errorf("missing template: %s", got)
+	}
+}
