@@ -196,6 +196,9 @@ func doctorAction(c common) func(doctor.Check) string {
 		if ch.Name == "Repository mirror" && ch.Status != doctor.OK {
 			return MirrorAction
 		}
+		if ch.Name == "IPv6" && ch.Status == doctor.Warn && ch.Fix != "" {
+			return IPv6Fix
+		}
 		return ""
 	}
 }
