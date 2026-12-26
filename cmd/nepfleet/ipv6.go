@@ -107,6 +107,26 @@ func hostIPv6(ctx context.Context, r deploy.Runner, images ...string) (string, e
 	return "", err
 }
 
+// publicIPv6 is the host's public IPv6 source address, or "": from ip(8)
+// when NepFleet runs on the host, else from a probe container of NepFleet's
+// own image, one of images, or the backup helper.
+func publicIPv6(ctx context.Context, r deploy.Runner, images ...string) (string, error) {
+	host := doctor.Host()
+	if !host.InContainer {
+		return nativeIPv6(ctx)
+	}
+	if own := doctor.OwnImage(ctx, host); own != "" {
+		images = append([]string{own}, images...)
+	}
+	return hostIPv6(ctx, r, append(images, snapshot.HelperImage)...)
+}
+
+// hasPublicIPv6 is deploy.Options.HostIPv6: false when it can't tell.
+func hasPublicIPv6(ctx context.Context) bool {
+	addr, err := publicIPv6(ctx, deploy.Docker{})
+	return err == nil && addr != ""
+}
+
 // nativeIPv6 asks this host's ip(8) directly, when NepFleet runs on it.
 func nativeIPv6(ctx context.Context) (string, error) {
 	out, err := exec.CommandContext(ctx, "ip", "-6", "route", "get", ipv6Probe).CombinedOutput()
@@ -148,19 +168,11 @@ func ipv6Check(ctx context.Context, r deploy.Runner, e *env) (doctor.Check, bool
 	if _, err := caddyStack(e); err != nil {
 		return doctor.Check{}, false
 	}
-	var addr string
-	if host := doctor.Host(); !host.InContainer {
-		addr, err = nativeIPv6(ctx)
-	} else {
-		var images []string
-		if own := doctor.OwnImage(ctx, host); own != "" {
-			images = append(images, own)
-		}
-		if img, cerr := caddyImage(ctx, r, e); cerr == nil {
-			images = append(images, img)
-		}
-		addr, err = hostIPv6(ctx, r, append(images, snapshot.HelperImage)...)
+	var extra []string
+	if img, cerr := caddyImage(ctx, r, e); cerr == nil {
+		extra = append(extra, img)
 	}
+	addr, err := publicIPv6(ctx, r, extra...)
 	switch {
 	case err != nil:
 		return doctor.Check{Name: "IPv6", Status: doctor.Warn, Detail: "can't tell whether this host has IPv6: " + err.Error()}, true
