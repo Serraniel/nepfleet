@@ -1490,9 +1490,10 @@ func (e *env) rollback(c common, name, target string, o rollbackOptions, stdout,
 		return fmt.Errorf("%s has uncommitted changes; commit or discard them first", rel)
 	}
 	if target == "" {
-		// The version before the newest change: the records of applies
-		// that follow a change (lock.yaml) belong to it.
-		log, err := gitOut(e.fleet.Dir, "log", "-n100", "--format=%H %s", "--", rel)
+		// The version before the newest change. A template move by
+		// NepFleet and the record of its apply are one change; another
+		// record (apply --update-lock, image updates) is a change itself.
+		log, err := gitOut(e.fleet.Dir, "log", "-n3", "--format=%H %s", "--", rel)
 		if err != nil {
 			return err
 		}
@@ -1505,8 +1506,8 @@ func (e *env) rollback(c common, name, target string, o rollbackOptions, stdout,
 			}
 		}
 		i := 0
-		for i < len(commits)-1 && subjects[i] == record {
-			i++
+		if len(commits) > 1 && subjects[0] == record && strings.HasPrefix(subjects[1], fmt.Sprintf("chore(%s): template ", name)) {
+			i = 1
 		}
 		if i+1 >= len(commits) {
 			return fmt.Errorf("%s has no earlier version to roll back to", name)
