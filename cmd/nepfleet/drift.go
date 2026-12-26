@@ -109,6 +109,12 @@ func (r *reconciler) unrecorded(e *env, p *prepared, found []deploy.Finding) {
 	if len(p.out.Generated) > 0 {
 		differs = append(differs, deploy.Finding{Kind: deploy.FindingConfig, Detail: "secrets the repository doesn't have"})
 	}
+	if p.plan.MigrationError != "" {
+		// Recording it at the repository's version would skip a migration.
+		r.hold(e, name, "unrecorded:"+p.plan.MigrationError, notify.Event{Name: "apply.pending", Severity: notify.Warning, Stack: name,
+			Title: name + " waits for you", Message: p.plan.MigrationError})
+		return
+	}
 	if len(differs) == 0 {
 		release, err := lockStack(e.stateDir, name)
 		if err != nil {

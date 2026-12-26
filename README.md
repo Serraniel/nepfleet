@@ -47,6 +47,7 @@ Or run it as a container: `ghcr.io/serraniel/nepfleet:latest` (`:edge` for the n
 - [First deployment](docs/first-deployment.md): one host, step by step
 - [Roadmap](docs/roadmap.md): every requirement and the issues that deliver it
 - [Install](docs/install.md): native or as a container
+- [AI agents (MCP)](docs/mcp.md): let Claude Code manage and debug stacks on a server
 - [Architecture](docs/architecture.md): components and how they interact
 - [Decisions](docs/decisions.md): what we chose and why
 - [Fleet repository](docs/spec/fleet-repo.md) and [template format](docs/spec/template.md)

@@ -47,6 +47,15 @@ nepfleet token revoke <id>
 - **API network:** the server joins the internal network `nepfleet_api` as `nepfleet` when it starts. Stacks that use the API join it too. It reaches only the API (and the other stacks on it), never the outside, and every request still needs a token. Stacks on the ingress network can't reach the API through it. Templates can't take the name `nepfleet` there (a service or container named so, or an alias), so stacks' tokens only go to the API. Keep `--trusted-proxies` to your proxy's own address: a range that covers Docker's networks would let a stack name any client address in `X-Forwarded-For` and lock it out. A renewed stack token leaves the previous one valid for 7 more days, so a rollback to the files that hold it still works.
 - **Open endpoints:** only `/healthz` and `/api/v1/info`. The endpoints are listed in [the API reference](api.md).
 
+## AI agents
+
+`serve --mcp` lets agents such as Claude Code use the API as [MCP tools](mcp.md), and `serve --allow-exec` lets `edit` tokens run commands in stacks' containers. Both are off by default.
+
+- **No new rights:** each tool is a request to the same API with the agent's own token, so scopes, `--stack` limits, plan IDs and confirmations hold. Making tokens, managing people and copying the age key are not offered as tools.
+- **An agent with `edit` is root on the host,** like anyone with such a token: it can deploy a container that mounts the host. `--stack` limits which stacks it changes, not what their containers may do. Run experiments on a machine you can lose.
+- **Prompt injection:** logs, files and command output reach the model, and whoever writes them can try to steer it. The token's limits are what holds then, not the model's judgement.
+- **Exec adds little to `edit`,** which can already run anything in a stack's containers by changing its files. But such changes are commits and exec is not: the server log records only who ran which program where.
+
 ## Server images
 
 NepFleet's release images are signed with cosign by its release workflow (keyless, GitHub's OIDC issuer), with an SBOM attached. `nepfleet host install` and the app's installs and updates check that signature with Sigstore before anything runs on the machine. They pin compose.yaml to the checked digest and refuse an image that doesn't verify. neptide checks the same signatures before it updates a container that asks for it (`neptide.verify.identity`).

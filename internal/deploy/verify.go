@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"go.yaml.in/yaml/v3"
 
@@ -628,6 +629,91 @@ func imageIs(ctx context.Context, r Runner, id, digest string) (bool, error) {
 		return false, err
 	}
 	return bytes.Contains(raw, []byte("@"+digest+`"`)), nil
+}
+
+// RunningImages lists the registry digests of each image a stack's containers,
+// or services on swarm, run. An image without one has an empty list; a stack
+// that doesn't run has no images.
+func RunningImages(ctx context.Context, r Runner, stack, mode string) ([][]string, error) {
+	var out [][]string
+	if mode == "swarm" {
+		ids, err := r.Run(ctx, "", "service", "ls", "--quiet", "--filter", "label=com.docker.stack.namespace="+stack)
+		if err != nil {
+			return nil, err
+		}
+		for _, id := range strings.Fields(string(ids)) {
+			raw, err := r.Run(ctx, "", "service", "inspect", "--format", "{{.Spec.TaskTemplate.ContainerSpec.Image}}", id)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, digestsIn(string(raw)))
+		}
+		return out, nil
+	}
+	ids, err := r.Run(ctx, "", "ps", "--all", "--quiet", "--filter", "label=com.docker.compose.project="+stack)
+	if err != nil {
+		return nil, err
+	}
+	seen := map[string]bool{}
+	for _, id := range strings.Fields(string(ids)) {
+		img, err := r.Run(ctx, "", "inspect", "--format", "{{.Image}}", id)
+		if err != nil {
+			return nil, err
+		}
+		image := strings.TrimSpace(string(img))
+		if seen[image] {
+			continue
+		}
+		seen[image] = true
+		// An image removed since has no digests to tell.
+		raw, err := r.Run(ctx, "", "image", "inspect", "--format", "{{json .RepoDigests}}", image)
+		if err != nil {
+			raw = nil
+		}
+		out = append(out, digestsIn(string(raw)))
+	}
+	return out, nil
+}
+
+// ChangedAt is when a stack's newest container was made, or on swarm its last
+// service change: since then, it runs with the settings it has now. Zero when
+// it doesn't run.
+func ChangedAt(ctx context.Context, r Runner, stack, mode string) (time.Time, error) {
+	list, show := []string{"ps", "--all", "--quiet", "--filter", "label=com.docker.compose.project=" + stack},
+		[]string{"inspect", "--format", "{{json .Created}}"}
+	if mode == "swarm" {
+		list, show = []string{"service", "ls", "--quiet", "--filter", "label=com.docker.stack.namespace=" + stack},
+			[]string{"service", "inspect", "--format", "{{json .UpdatedAt}}"}
+	}
+	var last time.Time
+	ids, err := r.Run(ctx, "", list...)
+	if err != nil || len(strings.Fields(string(ids))) == 0 {
+		return last, err
+	}
+	raw, err := r.Run(ctx, "", append(show, strings.Fields(string(ids))...)...)
+	if err != nil {
+		return last, err
+	}
+	for _, line := range strings.Fields(string(raw)) {
+		var at time.Time
+		if err := json.Unmarshal([]byte(line), &at); err != nil {
+			return time.Time{}, fmt.Errorf("reading docker inspect: %w", err)
+		}
+		if at.After(last) {
+			last = at
+		}
+	}
+	return last, nil
+}
+
+var imageDigest = regexp.MustCompile(`@(sha256:[0-9a-f]{64})`)
+
+func digestsIn(s string) []string {
+	out := []string{}
+	for _, m := range imageDigest.FindAllStringSubmatch(s, -1) {
+		out = append(out, m[1])
+	}
+	return out
 }
 
 // Strays lists the compose projects NepFleet deployed from this state

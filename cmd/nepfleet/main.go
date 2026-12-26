@@ -85,6 +85,7 @@ Usage:
   nepfleet dump [stack...]              dump the databases of services labelled nepfleet.dump, for the next volume backup
   nepfleet restore <stack> --archive F  put a stack's volumes back from a volume-backup archive
   nepfleet rollback <stack> [commit]    restore an earlier version, commit and apply (also brings back a removed stack)
+  nepfleet rollback --last-good <stack> [--all]   go back to the newest version that ran stably
   nepfleet remove <stack>               remove a stack: backup, containers, directory (one commit), DNS records, tokens; data on request (shows a plan first)
   nepfleet import compose [project...]  adopt running Compose projects (lists them without args)
   nepfleet import portainer --url URL [stack...]  adopt Portainer stacks (token in PORTAINER_TOKEN or prompted)
@@ -312,6 +313,7 @@ func serve(args []string, stderr io.Writer) error {
 	syncEvery := fs.Duration("sync", 0, "pull the fleet repository from its origin this often (e.g. 5m) and apply changed stacks set to apply: auto; 0: only on webhooks, if NEPFLEET_SYNC_SECRET is set")
 	dumpFlag := fs.String("dump-at", dumpAt, "dump the databases of services labelled "+dumpLabel+" every day at this time (HH:MM, the server's), before volume-backup runs; empty: never")
 	reconcileFlag := fs.Duration("reconcile", reconcileEvery, "this often (and after edits and at start), apply stacks set to apply: auto whose plan has changes, e.g. after a NepFleet update; 0: off")
+	goodFlag := fs.Duration("known-good-after", knownGoodAfter, "mark a stack's revision as known good (a git tag, for nepfleet rollback --last-good) once it has run this long without a difference nepfleet verify finds; 0: off")
 	updatesFlag := fs.Duration("updates", updatesEvery, "this often (from 10 minutes after start), stacks with updates: auto take rebuilt images within fleet.yaml's updates.window, health-gated; the others hear what's new; 0: off")
 	fleetDir := fs.String("fleet", envOr("NEPFLEET_FLEET", "."), "fleet repository")
 	stateDir := fs.String("state", envOr("NEPFLEET_STATE", defaultState()), "state directory (API tokens live in <state>/api)")
@@ -329,6 +331,8 @@ func serve(args []string, stderr io.Writer) error {
 	oidcClient := fs.String("oidc-client-id", "", "this server's client ID at the provider")
 	oidcRedirect := fs.String("oidc-redirect-url", "", "this server's public /api/v1/auth/oidc/callback URL")
 	oidcAllow := fs.String("oidc-allow", "", "comma separated: who may sign in, as verified emails, sub:<subject> or group:<name>; each can do everything")
+	mcpOn := fs.Bool("mcp", envBool("NEPFLEET_MCP"), "serve MCP at /api/v1/mcp, so AI agents can work with the fleet as far as their API token allows (or NEPFLEET_MCP=true)")
+	allowExec := fs.Bool("allow-exec", envBool("NEPFLEET_ALLOW_EXEC"), "let edit tokens and people run commands in stacks' containers, over the API and MCP (or NEPFLEET_ALLOW_EXEC=true)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -337,6 +341,12 @@ func serve(args []string, stderr io.Writer) error {
 		var err error
 		if dumpTime, err = time.Parse("15:04", *dumpFlag); err != nil {
 			return fmt.Errorf("--dump-at: %q is not a time such as %s", *dumpFlag, dumpAt)
+		}
+	}
+	var execFn api.ExecFunc
+	if *allowExec {
+		execFn = func(ctx context.Context, stack, container string, command []string) (api.ExecResult, error) {
+			return execAPI(ctx, common{fleetDir: *fleetDir, stateDir: *stateDir, host: *host}, stack, container, command)
 		}
 	}
 	// Before anything renders (git sync, apply handlers): stacks reach the
@@ -393,6 +403,7 @@ func serve(args []string, stderr io.Writer) error {
 	if *reconcileFlag > 0 {
 		reconcile = newReconciler(c, *reconcileFlag, stderr)
 		reconcile.updates = *updatesFlag
+		reconcile.goodAfter = *goodFlag
 	}
 	// Git sync: on a timer, on forges' webhooks, or both.
 	var gitSync *syncer
@@ -610,12 +621,18 @@ func serve(args []string, stderr io.Writer) error {
 			return out.(*api.StackEgress), nil
 		},
 		Containers: func(ctx context.Context, stack string) ([]api.Container, error) { return containersAPI(ctx, c, stack) },
+		Verify:     func(ctx context.Context, stack string) (*api.StackVerify, error) { return verifyAPI(ctx, c, stack) },
 		FollowLogs: func(ctx context.Context, stack, container string, lines int, out io.Writer) error {
 			return followLogsAPI(ctx, c, stack, container, lines, out)
 		},
 		Logs: func(ctx context.Context, stack, container string, lines int) (string, error) {
 			return logsAPI(ctx, c, stack, container, lines)
 		},
+		Inspect: func(ctx context.Context, stack, container string) (api.ContainerDetails, error) {
+			return inspectAPI(ctx, c, stack, container)
+		},
+		Exec: execFn,
+		MCP:  *mcpOn,
 		ServiceAction: func(ctx context.Context, stack, service, action, _ string) error {
 			return serviceActionAPI(ctx, c, stack, service, action)
 		},

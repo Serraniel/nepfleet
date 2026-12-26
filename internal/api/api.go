@@ -122,6 +122,8 @@ type HistoryEntry struct {
 	Subject string `json:"subject"`
 	// Applied marks the revision running now.
 	Applied bool `json:"applied,omitempty"`
+	// KnownGood marks a revision that ran stably.
+	KnownGood bool `json:"knownGood,omitempty"`
 }
 
 // ErrNotFound is what Plan and History return for an unknown stack.
@@ -163,12 +165,20 @@ type Options struct {
 	Updates func(ctx context.Context, stack string) ([]ImageUpdate, error)
 	// Containers lists a stack's containers (Compose) or tasks (Swarm).
 	Containers ContainersFunc
+	// Verify compares what Docker runs of a stack with the repository.
+	Verify VerifyFunc
 	// ServiceAction restarts, stops or starts one service of a stack.
 	ServiceAction ServiceActionFunc
 	// Logs returns the last lines of one of a stack's containers.
 	Logs LogsFunc
 	// FollowLogs streams one of a stack's containers' output as it comes.
 	FollowLogs FollowLogsFunc
+	// Inspect describes one of a stack's containers, to debug it.
+	Inspect InspectFunc
+	// Exec runs a command in one of a stack's containers (nil: not allowed).
+	Exec ExecFunc
+	// MCP serves the Model Context Protocol at /api/v1/mcp, for AI agents.
+	MCP bool
 	// Maintenance lists the maintenance windows of the fleet's Uptime Kuma
 	// instances.
 	Maintenance func(ctx context.Context) ([]KumaMaintenance, error)
@@ -495,7 +505,10 @@ func Handler(o Options) http.Handler {
 	registerAlerts(mux, o, l)
 	registerUpdates(mux, o, l)
 	registerContainers(mux, o, l)
+	registerVerify(mux, o, l)
 	registerLogs(mux, o, l)
+	registerDebug(mux, o, l)
+	registerMCP(mux, o, l)
 	registerMaintenance(mux, o, l)
 	registerEdit(mux, o, l)
 	registerSync(mux, o, l)
