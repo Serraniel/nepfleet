@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Serraniel/nepfleet/internal/api"
 	"github.com/Serraniel/nepfleet/internal/deploy"
 	"github.com/Serraniel/nepfleet/internal/fleet"
 )
@@ -39,6 +40,7 @@ type stackReport struct {
 	Findings []deploy.Finding `json:"findings,omitempty"`
 	// Error is why the stack couldn't be compared. It isn't clean then.
 	Error string `json:"error,omitempty"`
+	err   error
 }
 
 // errDrift makes verify exit non-zero; the report has said what differs.
@@ -90,7 +92,7 @@ func (e *env) verify(ctx context.Context, r deploy.Runner, names []string, o dep
 	for _, s := range stacks {
 		sr := stackReport{Stack: s.Metadata.Name, Mode: s.Spec.Mode}
 		if sr.Findings, labels[sr.Stack], err = e.verifyStack(ctx, r, s, o); err != nil {
-			sr.Error = err.Error()
+			sr.Error, sr.err = err.Error(), err
 		}
 		rep.Stacks = append(rep.Stacks, sr)
 	}
@@ -122,6 +124,42 @@ func (e *env) verify(ctx context.Context, r deploy.Runner, names []string, o dep
 	}
 	rep.Clean = rep.Clean && len(rep.Strays) == 0
 	return rep, nil
+}
+
+// verifyAPI is verify for one stack over the API.
+func verifyAPI(ctx context.Context, c common, stack string) (*api.StackVerify, error) {
+	if !apiMu.TryLock() {
+		return nil, api.ErrBusy
+	}
+	defer apiMu.Unlock()
+	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	out, err := withStack(c, stack, func(e *env, s *fleet.Stack) (any, error) {
+		if s.Spec.Target != e.host && s.Spec.Target != "local" {
+			return nil, &api.UnplannableError{Reason: "the stack belongs on " + s.Spec.Target + ", and this server only sees " + e.host}
+		}
+		rep, err := e.verify(ctx, deploy.Docker{}, []string{stack}, deploy.VerifyOptions{MaxRestarts: 5})
+		if err != nil {
+			return nil, err
+		}
+		sr := rep.Stacks[0]
+		if sr.err != nil {
+			return nil, unplannable(e, s, sr.err)
+		}
+		v := &api.StackVerify{Stack: stack, CheckedAt: rep.CheckedAt, Commit: rep.Commit, Dirty: rep.Dirty,
+			Clean: rep.Clean, Findings: []api.VerifyFinding{}}
+		for _, msg := range rep.Errors {
+			v.Unchecked = append(v.Unchecked, publicReason(e, errors.New(msg)))
+		}
+		for _, f := range sr.Findings {
+			v.Findings = append(v.Findings, api.VerifyFinding{Service: f.Service, Kind: f.Kind, Detail: f.Detail})
+		}
+		return v, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out.(*api.StackVerify), nil
 }
 
 // verifyStack also returns the labels of the stack's services, when it runs.

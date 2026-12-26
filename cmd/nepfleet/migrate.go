@@ -15,7 +15,11 @@ import (
 // why it can't move. An error stays in the plan: looking must still work.
 func (e *env) planMigration(pr *prepared) {
 	p := pr.plan
-	if pr.tpl == nil || p.First {
+	if pr.tpl == nil {
+		return
+	}
+	if p.First {
+		e.planLostRecord(pr)
 		return
 	}
 	man, err := deploy.Applied(p.Dir)
@@ -38,7 +42,7 @@ func (e *env) planMigration(pr *prepared) {
 		// data stays as the newer version left it: that takes a confirmation.
 		// With the same files nothing changes but the recorded version.
 		if len(p.Changes) > 0 {
-			p.Destructive = append(p.Destructive, fmt.Sprintf("goes back from template version %s to %s; the data isn't migrated back, so restore a backup if the newer version changed it, as upgrading again runs its migrations again", man.TemplateVersion, pr.tpl.Spec.Version))
+			p.Destructive = append(p.Destructive, downgradeWarning(man.TemplateVersion, pr.tpl.Spec.Version))
 		}
 		return
 	case err != nil:

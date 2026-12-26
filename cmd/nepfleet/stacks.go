@@ -1382,7 +1382,11 @@ func cmdHistory(args []string, stdout, stderr io.Writer) error {
 		if h.Applied {
 			mark = "▶ " // currently applied
 		}
-		fmt.Fprintf(stdout, "%s%s %s %s  %s\n", mark, h.Commit[:min(7, len(h.Commit))], h.Date[:min(10, len(h.Date))], h.Author, h.Subject)
+		good := ""
+		if h.KnownGood {
+			good = "  ✓ ran stably"
+		}
+		fmt.Fprintf(stdout, "%s%s %s %s  %s%s\n", mark, h.Commit[:min(7, len(h.Commit))], h.Date[:min(10, len(h.Date))], h.Author, h.Subject, good)
 	}
 	return nil
 }
@@ -1396,6 +1400,10 @@ func (e *env) history(s *fleet.Stack, n int) ([]api.HistoryEntry, error) {
 // stack name (also a removed one), newest first.
 func (e *env) historyAt(name, rel string, n int) ([]api.HistoryEntry, error) {
 	applied, _ := deploy.Applied(deploy.StackDir(e.stateDir, name))
+	good := map[string]bool{}
+	for _, c := range goodCommits(e.fleet.Dir, name) {
+		good[c] = true
+	}
 	out, err := gitOut(e.fleet.Dir, "log", fmt.Sprintf("-n%d", n), "--format=%H%x1f%aI%x1f%an%x1f%s", "--", rel)
 	if err != nil {
 		return nil, err
@@ -1407,7 +1415,7 @@ func (e *env) historyAt(name, rel string, n int) ([]api.HistoryEntry, error) {
 			continue
 		}
 		entries = append(entries, api.HistoryEntry{Commit: f[0], Date: f[1], Author: f[2], Subject: f[3],
-			Applied: applied != nil && applied.Commit != "" && applied.Commit == f[0]})
+			Applied: applied != nil && applied.Commit != "" && applied.Commit == f[0], KnownGood: good[f[0]]})
 	}
 	return entries, nil
 }
@@ -1421,18 +1429,46 @@ func cmdRollback(args []string, stdout, stderr io.Writer) error {
 	noApply := fs.Bool("no-apply", false, "do not apply after restoring")
 	yes := fs.Bool("yes", false, "apply without asking")
 	confirm := fs.Bool("confirm", false, "also accept destructive changes, such as going back to an older template version")
+	lastGood := fs.Bool("last-good", false, "go back to the newest version that ran stably (✓ in nepfleet history)")
+	all := fs.Bool("all", false, "with --last-good: every stack of this host")
 	if err := fs.Parse(args); err != nil {
 		return err
-	}
-	if fs.NArg() < 1 || fs.NArg() > 2 {
-		return errors.New("usage: nepfleet rollback <stack> [commit]")
 	}
 	e, err := c.open()
 	if err != nil {
 		return err
 	}
-	name := fs.Arg(0)
-	target := fs.Arg(1)
+	o := rollbackOptions{noCommit: *noCommit, noApply: *noApply, yes: *yes, confirm: *confirm}
+	switch {
+	case *all && *lastGood && fs.NArg() == 0:
+		stacks, err := e.stacks(nil)
+		if err != nil {
+			return err
+		}
+		var errs []error
+		for _, s := range stacks {
+			if err := e.rollbackLastGood(c, s.Metadata.Name, o, stdout, stderr); err != nil {
+				fmt.Fprintf(stdout, "%s: ✗ %v\n", s.Metadata.Name, err)
+				errs = append(errs, fmt.Errorf("%s: %w", s.Metadata.Name, err))
+			}
+		}
+		return errors.Join(errs...)
+	case *all:
+		return errors.New("--all goes with --last-good and no stack name")
+	case *lastGood && fs.NArg() == 1:
+		return e.rollbackLastGood(c, fs.Arg(0), o, stdout, stderr)
+	case *lastGood || fs.NArg() < 1 || fs.NArg() > 2:
+		return errors.New("usage: nepfleet rollback <stack> [commit] | nepfleet rollback --last-good <stack> | nepfleet rollback --last-good --all")
+	}
+	return e.rollback(c, fs.Arg(0), fs.Arg(1), o, stdout, stderr)
+}
+
+// rollbackOptions are nepfleet rollback's flags.
+type rollbackOptions struct{ noCommit, noApply, yes, confirm bool }
+
+// rollback restores a stack's directory from target, or from the version before
+// when that is empty, commits and applies it.
+func (e *env) rollback(c common, name, target string, o rollbackOptions, stdout, stderr io.Writer) error {
 	var rel string
 	removed := false
 	if s, err := e.fleet.LoadStack(name); err == nil {
@@ -1474,7 +1510,7 @@ func cmdRollback(args []string, stdout, stderr io.Writer) error {
 		return err
 	}
 	fmt.Fprintf(stdout, "%s restored to %s\n", rel, short)
-	if !*noCommit {
+	if !o.noCommit {
 		msg := fmt.Sprintf("revert(%s): roll back to %s", name, short)
 		if removed {
 			msg = fmt.Sprintf("revert(%s): bring back the removed stack from %s", name, short)
@@ -1485,14 +1521,14 @@ func cmdRollback(args []string, stdout, stderr io.Writer) error {
 			return fmt.Errorf("git commit: %w", err)
 		}
 	}
-	if *noApply {
+	if o.noApply {
 		return nil
 	}
 	applyArgs := []string{"--fleet", c.fleetDir, "--state", c.stateDir, "--host", c.host, name}
-	if *yes {
+	if o.yes {
 		applyArgs = append([]string{"--yes"}, applyArgs...)
 	}
-	if *confirm {
+	if o.confirm {
 		applyArgs = append([]string{"--confirm", name}, applyArgs...)
 	}
 	return cmdApply(applyArgs, stdout, stderr)

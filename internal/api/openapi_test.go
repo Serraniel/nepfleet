@@ -99,6 +99,8 @@ func TestOpenAPISchemasMatchTypes(t *testing.T) {
 		"Info":              reflect.TypeFor[Info](),
 		"StackInfo":         reflect.TypeFor[StackInfo](),
 		"HistoryEntry":      reflect.TypeFor[HistoryEntry](),
+		"StackVerify":       reflect.TypeFor[StackVerify](),
+		"VerifyFinding":     reflect.TypeFor[VerifyFinding](),
 		"Job":               reflect.TypeFor[Job](),
 		"Alert":             reflect.TypeFor[Alert](),
 		"ImageUpdate":       reflect.TypeFor[ImageUpdate](),

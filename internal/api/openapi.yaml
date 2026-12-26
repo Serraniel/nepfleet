@@ -320,6 +320,29 @@ paths:
                 items: { $ref: "#/components/schemas/Container" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "404": { $ref: "#/components/responses/NotFound" }
+  /api/v1/stacks/{name}/verify:
+    get:
+      tags: [stacks]
+      operationId: verifyStack
+      summary: Whether Docker runs the stack as the fleet repository says
+      description: >-
+        Compares what runs with the repository now, as nepfleet verify: missing
+        and extra services, images, settings, files, health, and whether Caddy,
+        Homepage and Uptime Kuma have what the labels ask for. Changes nothing.
+        The plan only compares with the files of the last apply. Needs the read
+        scope.
+      parameters:
+        - { $ref: "#/components/parameters/StackName" }
+      responses:
+        "200":
+          description: The differences, if any
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/StackVerify" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422": { description: "The stack can't be planned, so there is nothing to compare with, as for the plan; or it belongs on another host" }
+        "503": { description: "Another operation runs; try again" }
   /api/v1/stacks/{name}/containers/{container}/logs:
     get:
       tags: [stacks]
@@ -2018,6 +2041,7 @@ components:
         author: { type: string }
         subject: { type: string }
         applied: { type: boolean, description: The revision running now }
+        knownGood: { type: boolean, description: "It ran stably: nepfleet verify stayed clean for the stability period (24 h by default)" }
     Job:
       type: object
       required: [id, stack, kind, state, started, log, by]
@@ -2606,6 +2630,29 @@ components:
         restarts: { type: integer, description: "Docker's automatic restarts" }
         node: { type: string, description: "Swarm: where the task runs" }
         error: { type: string }
+    StackVerify:
+      type: object
+      required: [stack, checkedAt, clean, findings]
+      properties:
+        stack: { type: string }
+        checkedAt: { type: string, format: date-time }
+        commit: { type: string, description: The repository's commit }
+        dirty: { type: boolean, description: "The repository has uncommitted changes, which were compared too" }
+        clean: { type: boolean, description: "It runs as the repository says; false with unchecked too" }
+        findings:
+          type: array
+          items: { $ref: "#/components/schemas/VerifyFinding" }
+        unchecked:
+          type: array
+          description: "Which of Caddy, Homepage and Uptime Kuma couldn't be asked, and why"
+          items: { type: string }
+    VerifyFinding:
+      type: object
+      required: [kind, detail]
+      properties:
+        service: { type: string, description: "Empty for the whole stack and its files" }
+        kind: { type: string, enum: [missing, extra, image, config, file, health, integration] }
+        detail: { type: string, description: "What differs; never a value, as that may be a secret" }
     ImageUpdate:
       type: object
       required: [stack, image, track, current]

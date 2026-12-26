@@ -54,6 +54,9 @@ func (e *env) adoptStack(ctx context.Context, s *fleet.Stack, stdout io.Writer) 
 	if !running {
 		return fmt.Errorf("%s isn't running on this host: nothing to take over, so use nepfleet apply", name)
 	}
+	if p.plan.MigrationError != "" {
+		return fmt.Errorf("%s: %s", name, p.plan.MigrationError)
+	}
 	if err := recordRunning(p, nil); err != nil {
 		return err
 	}
