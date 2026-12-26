@@ -20,10 +20,11 @@ func TestReconcileTakesANewerRevision(t *testing.T) {
 	c, dir, _ := rollbackFleet(t)
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 	src := t.TempDir()
+	description := "x"
 	revise := func(image, msg string) string {
 		t.Helper()
 		for name, content := range map[string]string{
-			"apps/app/template.yaml": "apiVersion: nepfleet/v1alpha1\nkind: Template\nmetadata: {name: app, title: App, description: x, tier: app, category: other}\nspec:\n  version: 1.0.0\n  compose: compose.yaml\n  images: [{name: nginx, track: minor}]\n",
+			"apps/app/template.yaml": "apiVersion: nepfleet/v1alpha1\nkind: Template\nmetadata: {name: app, title: App, description: " + description + ", tier: app, category: other}\nspec:\n  version: 1.0.0\n  compose: compose.yaml\n  images: [{name: nginx, track: minor}]\n",
 			"apps/app/compose.yaml":  "services:\n  web:\n    image: " + image + "\n",
 		} {
 			p := filepath.Join(src, name)
@@ -102,5 +103,26 @@ func TestReconcileTakesANewerRevision(t *testing.T) {
 	r.once(ctx)
 	if strings.Contains(log.String(), "newer revision") || strings.Contains(log.String(), "applying web") {
 		t.Errorf("taken again:\n%s", log.String())
+	}
+
+	// Only its metadata changes: nothing to apply, but the pin moves, once,
+	// so later rounds don't plan it again.
+	description = "y"
+	head = revise("nginx:1.29-alpine", "metadata")
+	log.Reset()
+	r.once(ctx)
+	if strings.Contains(log.String(), "applying web") || !strings.Contains(log.String(), "nothing it runs changed") {
+		t.Errorf("metadata:\n%s", log.String())
+	}
+	if got := pin(); got != head {
+		t.Errorf("pin %s, want %s", got, head)
+	}
+	if out := tgit(t, dir, "status", "--porcelain"); out != "" {
+		t.Errorf("left uncommitted:\n%s", out)
+	}
+	log.Reset()
+	r.once(ctx)
+	if strings.Contains(log.String(), "newer revision") {
+		t.Errorf("metadata taken again:\n%s", log.String())
 	}
 }

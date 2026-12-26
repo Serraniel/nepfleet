@@ -208,6 +208,17 @@ func (r *reconciler) once(ctx context.Context) bool {
 		}
 		stackProblems.setUpdate(s.Dir, files, update)
 		if pl.First || pl.Empty() {
+			// A newer template revision that renders the same files (only
+			// metadata changed): only the pin moves, as apply does it, or
+			// every round would take it again.
+			if takeUpdates && !pl.First && p.pinMoved {
+				if err := savePin(s.Dir, p.pin); err != nil {
+					fmt.Fprintf(r.log, "reconcile: %s: %v\n", name, err)
+				} else {
+					fmt.Fprintf(r.log, "%s: template pinned to %s, nothing it runs changed\n", name, pl.Template)
+					commitAPIApply(r.c, name, reconcileAuthor, r.log)
+				}
+			}
 			r.drift(ctx, e, s, p)
 			continue
 		}
