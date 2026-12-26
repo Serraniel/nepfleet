@@ -9,6 +9,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"time"
 
@@ -182,8 +183,15 @@ func (e *env) verifyStack(ctx context.Context, r deploy.Runner, s *fleet.Stack, 
 }
 
 // fileFindings are the plan's changes. It compares images with the last
-// apply's record; what runs has been compared already.
+// apply's record; what runs has been compared already. A stack that runs
+// but has no record and none of its files lost NepFleet's state, which is
+// derived (D14): the files are written again, so that is no drift.
 func fileFindings(p *deploy.Plan) []deploy.Finding {
+	if p.First && !slices.ContainsFunc(p.Changes, func(c deploy.Change) bool {
+		return !strings.HasPrefix(c.Path, "image ") && c.Kind != deploy.Added
+	}) {
+		return nil
+	}
 	var out []deploy.Finding
 	for _, c := range p.Changes {
 		if strings.HasPrefix(c.Path, "image ") {
