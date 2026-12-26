@@ -46,11 +46,19 @@ func TestEnsureNetwork(t *testing.T) {
 		if c.internal {
 			name = "nepfleet_api"
 		}
-		if err := ensureNetwork(ctx, r, name, c.swarm, c.internal); err != nil {
+		if err := ensureNetwork(ctx, r, name, c.swarm, c.internal, nil); err != nil {
 			t.Fatal(err)
 		}
 		if !slices.Equal(r.created, c.want) {
 			t.Errorf("swarm %v internal %v noIPv6 %v: %v, want %q", c.swarm, c.internal, c.noIPv6, r.created, c.want)
 		}
+	}
+	// A host without public IPv6: none on the network either.
+	r := &noNetworks{}
+	if err := ensureNetwork(ctx, r, "nepfleet_ingress", false, false, func(context.Context) bool { return false }); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(r.created, []string{"network create nepfleet_ingress"}) {
+		t.Errorf("no IPv6 on the host: %v", r.created)
 	}
 }

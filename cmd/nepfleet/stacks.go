@@ -849,6 +849,7 @@ func runApply(ctx context.Context, c common, names []string, o applyOptions, std
 		}
 		opts := deploy.Options{
 			WaitTimeout: *wait, Commit: commit, Dirty: dirty, IngressNetwork: e.fleet.Spec.IngressNetwork,
+			HostIPv6: hasPublicIPv6,
 		}
 		if usesBuiltin(p.tpl, "NEPFLEET_API_NETWORK") {
 			opts.APINetwork = render.APINetwork
