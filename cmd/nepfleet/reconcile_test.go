@@ -493,6 +493,39 @@ func TestReconcileTemplateUpdate(t *testing.T) {
 		t.Errorf("commits:\n%s", got)
 	}
 
+	// 0.3.0 asks for an input the stack doesn't set: moving would leave a
+	// stack that can't be planned, so it waits, says why, and moves once the
+	// value is there.
+	bump("0.3.0", "services:\n  web:\n    image: nginx:1.29-alpine\n    environment:\n      GREETING: ${GREETING}\n      ADMIN: ${ADMIN}\n")
+	tplFile := filepath.Join(src, "apps", "hello", "template.yaml")
+	raw, _ = os.ReadFile(tplFile) //nolint:gosec // the test's template
+	if err := os.WriteFile(tplFile, []byte(strings.Replace(string(raw), "  inputs:\n", "  inputs:\n    - {name: ADMIN, type: string, title: Admin, required: true}\n", 1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if e, err = c.open(); err != nil {
+		t.Fatal(err)
+	}
+	if s, err = e.fleet.LoadStack("greeter"); err != nil {
+		t.Fatal(err)
+	}
+	moved, blocked, err := r.templateMove(e, s, false)
+	if moved || err != nil || !strings.Contains(blocked, "needs a value for Admin (ADMIN) first") {
+		t.Errorf("missing input: moved %v, %v, %q", moved, err, blocked)
+	}
+	raw, _ = os.ReadFile(filepath.Join(dir, "stacks", "greeter", "stack.yaml")) //nolint:gosec // the test's fleet
+	if !strings.Contains(string(raw), "version: 0.2.0") {
+		t.Fatalf("moved to a version it can't plan: %s", raw)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "stacks", "greeter", "stack.yaml"), []byte(strings.Replace(string(raw), "    GREETING: hi\n", "    GREETING: hi\n    ADMIN: ada\n", 1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if s, err = e.fleet.LoadStack("greeter"); err != nil {
+		t.Fatal(err)
+	}
+	if moved, blocked, err = r.templateMove(e, s, false); !moved || err != nil || blocked != "" {
+		t.Errorf("with the value: moved %v, %v, %q", moved, err, blocked)
+	}
+
 	// 1.0.0: announced, not moved.
 	bump("1.0.0", "services:\n  web:\n    image: nginx:1.29-alpine\n")
 	log.Reset()
@@ -501,7 +534,7 @@ func TestReconcileTemplateUpdate(t *testing.T) {
 		t.Errorf("major:\n%s", log.String())
 	}
 	raw, _ = os.ReadFile(filepath.Join(dir, "stacks", "greeter", "stack.yaml")) //nolint:gosec // the test's fleet
-	if !strings.Contains(string(raw), "version: 0.2.0") {
+	if !strings.Contains(string(raw), "version: 0.3.0") {
 		t.Errorf("moved across a major: %s", raw)
 	}
 }
