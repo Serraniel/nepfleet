@@ -113,10 +113,13 @@ type env struct {
 	common
 	noSnapshot bool // apply --no-snapshot
 	updateLock bool // plan/apply --update-lock: templates from the source's current commit
-	fleet      *fleet.Fleet
-	store      secrets.SOPS
-	resolver   *source.Resolver
-	reg        *registry.Client
+	// keepPin: with updateLock, only the images move; the template stays
+	// at its pin (image updates of a rolled-back stack).
+	keepPin  bool
+	fleet    *fleet.Fleet
+	store    secrets.SOPS
+	resolver *source.Resolver
+	reg      *registry.Client
 }
 
 func (c common) open() (*env, error) {
@@ -206,7 +209,7 @@ func (e *env) prepare(s *fleet.Stack) (*prepared, error) {
 	if ref := s.Spec.Template; ref != nil {
 		var res source.Resolved
 		old := l.Template
-		if old != nil && old.Source == ref.Source && !e.updateLock {
+		if old != nil && old.Source == ref.Source && (!e.updateLock || e.keepPin) {
 			tpl, res, err = e.resolver.TemplateAt(*ref, old.Commit)
 			// stack.yaml asks for another template version than the pinned
 			// commit has: an explicit move, shown in the plan.
@@ -662,6 +665,7 @@ type applyOptions struct {
 	confirm                        []string
 	wait                           time.Duration
 	noLock, noSnapshot, updateLock bool
+	keepPin                        bool // see env.keepPin
 	// check, if set, sees each stack's plan before anything happens; an error
 	// refuses it. What it saw is exactly what is applied.
 	check func(*deploy.Plan) error
@@ -698,6 +702,7 @@ func runApply(ctx context.Context, c common, names []string, o applyOptions, std
 	}
 	e.noSnapshot = *noSnapshot
 	e.updateLock = *updateLock
+	e.keepPin = o.keepPin
 	stacks, err := e.stacks(names)
 	if err != nil {
 		return err
@@ -1485,15 +1490,29 @@ func (e *env) rollback(c common, name, target string, o rollbackOptions, stdout,
 		return fmt.Errorf("%s has uncommitted changes; commit or discard them first", rel)
 	}
 	if target == "" {
-		log, err := gitOut(e.fleet.Dir, "log", "-n2", "--format=%H", "--", rel)
+		// The version before the newest change. A template move by
+		// NepFleet and the record of its apply are one change; another
+		// record (apply --update-lock, image updates) is a change itself.
+		log, err := gitOut(e.fleet.Dir, "log", "-n3", "--format=%H %s", "--", rel)
 		if err != nil {
 			return err
 		}
-		commits := strings.Fields(log)
-		if len(commits) < 2 {
+		record := fmt.Sprintf("chore(%s): record the apply", name)
+		var commits, subjects []string
+		for line := range strings.SplitSeq(strings.TrimSpace(log), "\n") {
+			hash, subject, _ := strings.Cut(line, " ")
+			if hash != "" {
+				commits, subjects = append(commits, hash), append(subjects, subject)
+			}
+		}
+		i := 0
+		if len(commits) > 1 && subjects[0] == record && strings.HasPrefix(subjects[1], fmt.Sprintf("chore(%s): template ", name)) {
+			i = 1
+		}
+		if i+1 >= len(commits) {
 			return fmt.Errorf("%s has no earlier version to roll back to", name)
 		}
-		target = commits[1]
+		target = commits[i+1]
 	}
 	short, err := gitOut(e.fleet.Dir, "rev-parse", "--short", target+"^{commit}")
 	if err != nil {

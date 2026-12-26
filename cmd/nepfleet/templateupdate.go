@@ -32,6 +32,26 @@ type templateUpdate struct {
 	revision string
 }
 
+// rolledBack reports whether the newest change to the stack's directory, not
+// counting the records of applies, is a rollback (nepfleet rollback, or the
+// API's): its template stays where the rollback put it until a person
+// changes the stack again. Git says so; NepFleet keeps no state of its own.
+func rolledBack(e *env, s *fleet.Stack) bool {
+	out, err := gitOut(e.fleet.Dir, "log", "-n20", "--format=%s", "--", relTo(e.fleet.Dir, s.Dir))
+	if err != nil {
+		return false
+	}
+	record := fmt.Sprintf("chore(%s): record the apply", s.Metadata.Name)
+	for subject := range strings.SplitSeq(out, "\n") {
+		subject = strings.TrimSpace(subject)
+		if subject == "" || subject == record {
+			continue
+		}
+		return strings.HasPrefix(subject, fmt.Sprintf("revert(%s): ", s.Metadata.Name))
+	}
+	return false
+}
+
 // newerRevision finds the source's current commit when the stack's template
 // files changed there without a new version: what template authors and
 // Dependabot do for an image within its track. None (nil) otherwise.

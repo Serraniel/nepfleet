@@ -225,7 +225,10 @@ func runUpdates(ctx context.Context, c common, names []string, now bool, wait ti
 				}
 				return nil
 			}
-			if err := runApply(ctx, c, []string{name}, applyOptions{yes: true, wait: wait, updateLock: true, check: check, noProgress: true}, stdout, stderr); err != nil {
+			// A rebuilt image moves only its digest. After a rollback, the
+			// template stays at the commit the rollback chose.
+			o := applyOptions{yes: true, wait: wait, updateLock: true, keepPin: rolledBack(e, s), check: check, noProgress: true}
+			if err := runApply(ctx, c, []string{name}, o, stdout, stderr); err != nil {
 				errs = append(errs, err)
 				continue
 			}
