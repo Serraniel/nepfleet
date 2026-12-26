@@ -40,6 +40,10 @@ services:
       # for other CPUs will run. The container's own /proc does not have it.
       NEPFLEET_BINFMT_DIR: /host/binfmt_misc
       SOPS_AGE_KEY_FILE: /srv/nepfleet/age.key
+      # For AI agents (docs/mcp.md), both off unless .env says true: MCP at
+      # /api/v1/mcp, and running commands in the stacks' containers.
+      NEPFLEET_MCP: "${NEPFLEET_MCP:-false}"
+      NEPFLEET_ALLOW_EXEC: "${NEPFLEET_ALLOW_EXEC:-false}"
       # Identity for the commits that rollback makes.
       GIT_AUTHOR_NAME: "${NEPFLEET_GIT_NAME:-NepFleet}"
       GIT_AUTHOR_EMAIL: "${NEPFLEET_GIT_EMAIL:-nepfleet@localhost}"

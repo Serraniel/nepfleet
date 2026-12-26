@@ -327,8 +327,16 @@ func serve(args []string, stderr io.Writer) error {
 	oidcClient := fs.String("oidc-client-id", "", "this server's client ID at the provider")
 	oidcRedirect := fs.String("oidc-redirect-url", "", "this server's public /api/v1/auth/oidc/callback URL")
 	oidcAllow := fs.String("oidc-allow", "", "comma separated: who may sign in, as verified emails, sub:<subject> or group:<name>; each can do everything")
+	mcpOn := fs.Bool("mcp", envBool("NEPFLEET_MCP"), "serve MCP at /api/v1/mcp, so AI agents can work with the fleet as far as their API token allows (or NEPFLEET_MCP=true)")
+	allowExec := fs.Bool("allow-exec", envBool("NEPFLEET_ALLOW_EXEC"), "let edit tokens and people run commands in stacks' containers, over the API and MCP (or NEPFLEET_ALLOW_EXEC=true)")
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+	var execFn api.ExecFunc
+	if *allowExec {
+		execFn = func(ctx context.Context, stack, container string, command []string) (api.ExecResult, error) {
+			return execAPI(ctx, common{fleetDir: *fleetDir, stateDir: *stateDir, host: *host}, stack, container, command)
+		}
 	}
 	// Before anything renders (git sync, apply handlers): stacks reach the
 	// API on its network with the port this serve listens on.
@@ -609,6 +617,11 @@ func serve(args []string, stderr io.Writer) error {
 		Logs: func(ctx context.Context, stack, container string, lines int) (string, error) {
 			return logsAPI(ctx, c, stack, container, lines)
 		},
+		Inspect: func(ctx context.Context, stack, container string) (api.ContainerDetails, error) {
+			return inspectAPI(ctx, c, stack, container)
+		},
+		Exec: execFn,
+		MCP:  *mcpOn,
 		ServiceAction: func(ctx context.Context, stack, service, action, _ string) error {
 			return serviceActionAPI(ctx, c, stack, service, action)
 		},
