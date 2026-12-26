@@ -338,6 +338,7 @@ func newMCPServer(api http.Handler, o Options, scope string) *mcp.Server {
 	})
 	addTool(m, read, toolReads, "render_stack", "The files a stack renders to, secrets masked.", forOne("render"))
 	addTool(m, read, toolReads, "list_containers", "A stack's containers or swarm tasks: state, health, image, restarts.", forOne("containers"))
+	addTool(m, read, toolReads, "verify_stack", "Whether Docker runs a stack as the fleet repository says, as nepfleet verify: missing or extra services, other images, changed settings and files, unhealthy containers, and missing routes, tiles or monitors. Use it to check a fix after an apply. Changes nothing.", forOne("verify"))
 	addTool(m, read, toolReads, "stack_history", "The commits that changed a stack, newest first; applied marks what runs now.", func(a historyArgs) apiCall {
 		return get(stackPath(a.Stack, "history"), number("n", int64(a.N)))
 	})

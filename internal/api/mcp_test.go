@@ -94,6 +94,9 @@ func mcpFixture(t *testing.T, exec bool) (*httptest.Server, func(scope string, s
 			}
 			return ContainerDetails{Name: "web-1", OOMKilled: true}, nil
 		},
+		Verify: func(_ context.Context, stack string) (*StackVerify, error) {
+			return &StackVerify{Stack: stack, Findings: []VerifyFinding{{Service: "web", Kind: "health", Detail: "web is stopped"}}}, nil
+		},
 	}
 	if exec {
 		o.Exec = func(ctx context.Context, _, _ string, command []string) (ExecResult, error) {
@@ -128,6 +131,7 @@ func TestMCPToolsFollowTheScope(t *testing.T) {
 	}{
 		{"get_plan", true, true, true, true},
 		{"get_job", true, true, true, true},
+		{"verify_stack", true, true, true, true},
 		{"apply_stack", false, true, true, true},
 		{"container_logs", false, false, true, true},
 		{"exec_in_container", false, false, true, true},
@@ -152,6 +156,9 @@ func TestMCPReviewAndApply(t *testing.T) {
 	}
 	if out, failed := callTool(t, s, "get_plan", map[string]any{"stack": "web"}); failed || !strings.Contains(out, "plan-web") {
 		t.Errorf("plan: %s", out)
+	}
+	if out, failed := callTool(t, s, "verify_stack", map[string]any{"stack": "web"}); failed || !strings.Contains(out, "web is stopped") {
+		t.Errorf("verify: %s", out)
 	}
 	if out, failed := callTool(t, s, "apply_stack", map[string]any{"stack": "web", "plan": "old"}); !failed || !strings.Contains(out, "409") {
 		t.Errorf("an unreviewed plan: %v %s", failed, out)

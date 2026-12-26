@@ -30,7 +30,7 @@ nepfleet token create --name claude --scope edit --stack playground,playground-d
 
 | Scope | Tools |
 |---|---|
-| `read` | `server_info`, `list_stacks`, `get_plan`, `render_stack`, `list_containers`, `stack_history`, `stack_updates`, `stack_inputs`, `stack_egress`, `list_templates`, `list_events`, `sync_status`, `get_job` |
+| `read` | `server_info`, `list_stacks`, `get_plan`, `render_stack`, `list_containers`, `verify_stack`, `stack_history`, `stack_updates`, `stack_inputs`, `stack_egress`, `list_templates`, `list_events`, `sync_status`, `get_job` |
 | `apply` | also `apply_stack`, `rollback_stack`, `service_action`, `run_updates`, `sync_now` |
 | `edit` | also `container_logs`, `inspect_container`, `exec_in_container` (with `--allow-exec`), `list_files`, `edit_files`, `create_stack`, `set_inputs`, `list_secrets`, `set_secret`, `delete_secret`, `allow_egress`, `list_backups`, `restore_stack`, `removal_plan`, `remove_stack` |
 | `admin` | also `doctor` |
@@ -77,11 +77,11 @@ Check with `claude mcp list`, or `/mcp` inside Claude Code.
 
 ## How an agent works with it
 
-1. **Look:** `list_stacks` (state and problems), `list_containers`, `list_events`.
+1. **Look:** `list_stacks` (state and problems), `verify_stack` (what differs from the repository), `list_containers`, `list_events`.
 2. **Find the cause:** `container_logs`, `inspect_container` (exit code, OOM kill, health check output), `exec_in_container`.
 3. **Fix it in the files:** `list_files`, then `edit_files`. Each edit is a commit in the token's name. The stack must still render, or nothing is saved.
 4. **Review and apply:** `get_plan`, then `apply_stack` with the plan's `id`. If anything changed in between, the server refuses. An apply that doesn't become healthy rolls back.
-5. **Wait and check:** `get_job` with `wait`, then `list_containers`.
+5. **Wait and check:** `get_job` with `wait`, then `verify_stack`: it runs as the repository says only when that is clean.
 
 - **No confirmation by a person:** NepFleet checks the plan's ID, not who read the plan. If you want to be asked, let Claude Code ask before `apply_stack`, `remove_stack`, `restore_stack` and `exec_in_container` (its permission settings).
 - **`apply: auto` stacks** apply an edit right away.
