@@ -36,6 +36,62 @@ type User struct {
 	// Locked are IDs of passkeys that may have been copied: their signature
 	// count went backwards once. They stay refused until removed.
 	Locked [][]byte `json:"locked,omitempty"`
+	// Role is what the person may do, as a token's scope: read, apply,
+	// edit or admin. Empty is admin: people stored before roles existed
+	// could do everything. Stacks limits it, as for tokens; empty is all.
+	Role   string   `json:"role,omitempty"`
+	Stacks []string `json:"stacks,omitempty"`
+}
+
+// UserRoles are the roles a person can have, least first.
+var UserRoles = []string{ScopeRead, ScopeApply, ScopeEdit, ScopeAdmin}
+
+// EffectiveRole is the role the user has: admin when none is stored.
+func (u *User) EffectiveRole() string {
+	if u.Role == "" {
+		return ScopeAdmin
+	}
+	return u.Role
+}
+
+// CheckRole validates a role and its stack limit for a person.
+func CheckRole(role string, stacks []string) error {
+	if !slices.Contains(UserRoles, role) {
+		return errors.New("a role is read, apply, edit or admin")
+	}
+	if role == ScopeAdmin && len(stacks) > 0 {
+		return errors.New("an admin can't be limited to stacks: admin covers the whole fleet (tokens, settings)")
+	}
+	return nil
+}
+
+// SetRole changes a user's role and stack limit. It refuses to leave the
+// server without an admin who can sign in: someone has to manage people.
+func (s *UserStore) SetRole(name, role string, stacks []string) error {
+	if err := CheckRole(role, stacks); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	unlock, err := s.lock()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	all, err := s.load()
+	if err != nil {
+		return err
+	}
+	i := slices.IndexFunc(all, func(u User) bool { return u.Name == name })
+	if i < 0 {
+		return fmt.Errorf("no user %q", name)
+	}
+	if role != ScopeAdmin && all[i].EffectiveRole() == ScopeAdmin &&
+		!slices.ContainsFunc(all, func(u User) bool { return u.Name != name && u.EffectiveRole() == ScopeAdmin }) {
+		return fmt.Errorf("%s is the last admin; make someone else admin first", name)
+	}
+	all[i].Role, all[i].Stacks = role, slices.Clone(stacks)
+	return s.save(all)
 }
 
 // IsLocked reports a passkey refused for good.
@@ -196,7 +252,13 @@ func (s *UserStore) EnsureExternal(id []byte, name string) (*User, error) {
 	if !ValidUserName(unique) {
 		return nil, fmt.Errorf("%q can't be a user name", unique)
 	}
-	u := User{ID: id, Name: unique, Created: time.Now().UTC().Truncate(time.Second), External: true}
+	// Someone new through the identity provider may only look, until an
+	// admin gives them more; the very first person runs the server.
+	role := ScopeRead
+	if len(all) == 0 {
+		role = ScopeAdmin
+	}
+	u := User{ID: id, Name: unique, Created: time.Now().UTC().Truncate(time.Second), External: true, Role: role}
 	if err := s.save(append(all, u)); err != nil {
 		return nil, err
 	}

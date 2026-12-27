@@ -1109,7 +1109,30 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { description: "The scope isn't admin, or `{\"verify\": true}`" }
         "404": { description: No such user }
-        "409": { description: That's you }
+        "409": { description: "That's you, or the last admin" }
+  /api/v1/users/{user}/role:
+    put:
+      tags: [server]
+      operationId: setUserRole
+      summary: Change what a person may do (admin scope)
+      description: >-
+        A role is a token scope: read, apply, edit or admin, optionally limited
+        to stacks (not admin). It counts from the person's next request. The
+        last admin can't be given less. Needs a recent verification.
+      parameters:
+        - { name: user, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/RoleRequest" }
+      responses:
+        "204": { description: Changed }
+        "400": { description: "Not a role, or admin with stacks" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { description: "The scope isn't admin, or `{\"verify\": true}`" }
+        "404": { description: No such user }
+        "409": { description: The last admin }
   /api/v1/users/{user}/passkeys/{id}:
     delete:
       tags: [server]
@@ -1722,8 +1745,16 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [setupNeeded, signedIn, name, totp, oidc, passkeys, external]
+                required: [setupNeeded, signedIn, name, totp, oidc, passkeys, external, role, stacks]
                 properties:
+                  role:
+                    type: string
+                    enum: ["", read, apply, edit, admin]
+                    description: What the signed-in person may do, as a token scope; empty when nobody is signed in.
+                  stacks:
+                    type: array
+                    items: { type: string }
+                    description: The stacks the person's role is limited to; empty is all.
                   external:
                     type: boolean
                     description: Whether the signed-in user came through the identity provider, so can't add a passkey or codes.
@@ -2395,13 +2426,21 @@ components:
         added: { type: array, items: { type: string } }
     UserInfo:
       type: object
-      required: [name, created, codes, passkeys]
+      required: [name, created, codes, passkeys, role, stacks]
       properties:
         name: { type: string }
         created: { type: string, format: date-time }
         external: { type: boolean }
         codes: { type: boolean, description: Sign-in codes are on }
         passkeys: { type: array, items: { $ref: "#/components/schemas/PasskeyInfo" } }
+        role: { type: string, enum: [read, apply, edit, admin] }
+        stacks: { type: array, items: { type: string }, description: "Empty: all stacks" }
+    RoleRequest:
+      type: object
+      required: [role]
+      properties:
+        role: { type: string, enum: [read, apply, edit, admin] }
+        stacks: { type: array, items: { type: string }, description: "Empty: all stacks; not for admin" }
     PasskeyInfo:
       type: object
       required: [id, name, synced, uses]

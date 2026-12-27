@@ -5,6 +5,7 @@ package main
 import (
 	"bytes"
 	"encoding/base64"
+	"io"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -47,5 +48,69 @@ func TestUserPasskeys(t *testing.T) {
 	}
 	if err := cmdUser([]string{"passkeys", "Bob", "--state", state}, &out, &errOut); err == nil {
 		t.Error("an unknown user")
+	}
+}
+
+func TestUserRoles(t *testing.T) {
+	state := t.TempDir()
+	store := &auth.UserStore{Dir: filepath.Join(state, "api")}
+	// Ada was stored before roles: admin. Bob came through the identity
+	// provider later: read.
+	ada, _ := auth.NewUser("Ada")
+	if err := store.Add(ada, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.EnsureExternal([]byte("bob"), "Bob"); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if err := cmdUser([]string{"list", "--state", state}, &out, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "Ada                      admin") || !strings.Contains(out.String(), "Bob                      read") {
+		t.Errorf("list:\n%s", out.String())
+	}
+	if err := cmdUser([]string{"role", "Ada", "read", "--state", state}, io.Discard, io.Discard); err == nil || !strings.Contains(err.Error(), "last admin") {
+		t.Errorf("the last admin to read: %v", err)
+	}
+	if err := cmdUser([]string{"role", "Bob", "admin", "--stack", "web", "--state", state}, io.Discard, io.Discard); err == nil {
+		t.Error("an admin limited to stacks")
+	}
+	if err := cmdUser([]string{"role", "Bob", "apply", "--stack", "web, db", "--state", state}, io.Discard, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	all, _ := store.List()
+	if bob := all[1]; bob.Role != auth.ScopeApply || strings.Join(bob.Stacks, ",") != "web,db" {
+		t.Errorf("Bob: %q %v", bob.Role, bob.Stacks)
+	}
+	if err := cmdUser([]string{"role", "Bob", "admin", "--state", state}, io.Discard, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	// With Bob an admin too, Ada may step down.
+	if err := cmdUser([]string{"role", "Ada", "edit", "--state", state}, io.Discard, io.Discard); err != nil {
+		t.Errorf("Ada to edit with another admin: %v", err)
+	}
+	if err := cmdUser([]string{"role", "Bob", "owner", "--state", state}, io.Discard, io.Discard); err == nil {
+		t.Error("an unknown role")
+	}
+}
+
+// The first person through an identity provider runs the server.
+func TestFirstExternalUserIsAdmin(t *testing.T) {
+	store := &auth.UserStore{Dir: t.TempDir()}
+	u, err := store.EnsureExternal([]byte("one"), "One")
+	if err != nil || u.Role != auth.ScopeAdmin {
+		t.Fatalf("first: %+v %v", u, err)
+	}
+	u, err = store.EnsureExternal([]byte("two"), "Two")
+	if err != nil || u.Role != auth.ScopeRead {
+		t.Fatalf("second: %+v %v", u, err)
+	}
+	// Coming back keeps the role they were given.
+	if err := store.SetRole("Two", auth.ScopeEdit, nil); err != nil {
+		t.Fatal(err)
+	}
+	if u, _ := store.EnsureExternal([]byte("two"), "Two"); u.Role != auth.ScopeEdit {
+		t.Errorf("returning: %q", u.Role)
 	}
 }

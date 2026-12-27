@@ -9,6 +9,7 @@ import (
 	"io"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	"github.com/Serraniel/nepfleet/internal/auth"
 )
@@ -16,13 +17,14 @@ import (
 // cmdUser: nepfleet user list | remove <name> — who may sign in. Runs on the
 // server: access to its state directory is what recovers a lost passkey.
 func cmdUser(args []string, stdout, stderr io.Writer) error {
-	const usage = "usage: nepfleet user list | remove NAME | passkeys NAME | remove-passkey NAME ID [--state DIR]"
+	const usage = "usage: nepfleet user list | role NAME read|apply|edit|admin [--stack a,b] | remove NAME | passkeys NAME | remove-passkey NAME ID [--state DIR]"
 	if len(args) == 0 {
 		return errors.New(usage)
 	}
 	fs := flag.NewFlagSet("user "+args[0], flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	state := fs.String("state", envOr("NEPFLEET_STATE", defaultState()), "state directory")
+	stackList := fs.String("stack", "", "with role: the stacks it is limited to, comma-separated (default: all)")
 	pos, err := parseInterspersed(fs, args[1:])
 	if err != nil {
 		return err
@@ -42,8 +44,31 @@ func cmdUser(args []string, stdout, stderr io.Writer) error {
 			if u.TOTP != nil {
 				codes = ", sign-in codes on"
 			}
-			fmt.Fprintf(stdout, "%-24s %d passkey(s)%s, since %s\n", u.Name, len(u.Credentials), codes, u.Created.Format("2006-01-02"))
+			role := u.EffectiveRole()
+			if len(u.Stacks) > 0 {
+				role += " (" + strings.Join(u.Stacks, ", ") + ")"
+			}
+			fmt.Fprintf(stdout, "%-24s %-6s %d passkey(s)%s, since %s\n", u.Name, role, len(u.Credentials), codes, u.Created.Format("2006-01-02"))
 		}
+		return nil
+	case "role":
+		if len(pos) != 2 {
+			return errors.New(usage)
+		}
+		var stacks []string
+		for s := range strings.SplitSeq(*stackList, ",") {
+			if s = strings.TrimSpace(s); s != "" {
+				stacks = append(stacks, s)
+			}
+		}
+		if err := store.SetRole(pos[0], pos[1], stacks); err != nil {
+			return err
+		}
+		limit := "every stack"
+		if len(stacks) > 0 {
+			limit = strings.Join(stacks, ", ")
+		}
+		fmt.Fprintf(stdout, "%s is %s now, on %s; it counts from their next request\n", pos[0], pos[1], limit)
 		return nil
 	case "remove":
 		if len(pos) != 1 {
