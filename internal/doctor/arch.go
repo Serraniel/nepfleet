@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -43,9 +44,9 @@ func Architectures(ctx context.Context, e Env, images []string) []ImageArch {
 func imageArchs(ctx context.Context, e Env, host platform, images []string) []ImageArch {
 	var out []ImageArch
 	for _, img := range images {
-		plats, known := imagePlatforms(ctx, e, img)
-		if !known {
-			out = append(out, ImageArch{img, Warn, "could not verify: private registry without credentials, or a single-platform image"})
+		plats, why := imagePlatforms(ctx, e, img)
+		if why != "" {
+			out = append(out, ImageArch{img, Warn, "could not verify: " + why})
 			continue
 		}
 		var emulated, thirtyTwo string
@@ -80,21 +81,28 @@ func imageArchs(ctx context.Context, e Env, host platform, images []string) []Im
 
 // imagePlatforms lists the linux platforms img is available for: the local
 // image if it is present (that is what would run), else the registry index.
-func imagePlatforms(ctx context.Context, e Env, img string) ([]platform, bool) {
+// imagePlatforms lists the platforms img is built for. When they can't be
+// known, why says so: the registry's own answer if it gave one (a digest
+// it doesn't have, no credentials), so the message doesn't guess.
+func imagePlatforms(ctx context.Context, e Env, img string) ([]platform, string) {
 	if raw, err := e.Docker.Run(ctx, "", "image", "inspect", "--format", "{{.Os}} {{.Architecture}} {{.Variant}}", img); err == nil {
 		if f := strings.Fields(string(raw)); len(f) >= 2 && f[0] == "linux" {
 			p := platform{arch: normaliseArch(f[1])}
 			if len(f) > 2 {
 				p.variant = f[2]
 			}
-			return []platform{p}, true
+			return []platform{p}, ""
 		}
 	}
 	ictx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	raw, err := e.Docker.Run(ictx, "", "manifest", "inspect", img)
+	timedOut := ictx.Err() == context.DeadlineExceeded
 	cancel()
-	if err != nil {
-		return nil, false
+	switch {
+	case err != nil && timedOut:
+		return nil, "the registry didn't answer within 20s"
+	case err != nil:
+		return nil, "the registry answered: " + registryAnswer(err)
 	}
 	var m struct {
 		Manifests []struct {
@@ -106,7 +114,7 @@ func imagePlatforms(ctx context.Context, e Env, img string) ([]platform, bool) {
 		} `json:"manifests"`
 	}
 	if json.Unmarshal(raw, &m) != nil || len(m.Manifests) == 0 {
-		return nil, false
+		return nil, "a single-platform image, which doesn't list its platform"
 	}
 	var out []platform
 	for _, mf := range m.Manifests {
@@ -114,7 +122,29 @@ func imagePlatforms(ctx context.Context, e Env, img string) ([]platform, bool) {
 			out = append(out, platform{normaliseArch(mf.Platform.Architecture), mf.Platform.Variant})
 		}
 	}
-	return out, len(out) > 0
+	if len(out) == 0 {
+		return nil, "it lists no Linux platform"
+	}
+	return out, ""
+}
+
+// exitStatus ends the command part of a docker error: what follows is what
+// docker, or the registry through it, said.
+var exitStatus = regexp.MustCompile(`exit status \d+:\s*`)
+
+// registryAnswer is what docker's error says the registry answered ("no such
+// manifest: …", "unauthorized: …"), without the command line, cut short.
+func registryAnswer(err error) string {
+	s := err.Error()
+	if loc := exitStatus.FindAllStringIndex(s, -1); len(loc) > 0 {
+		s = s[loc[len(loc)-1][1]:]
+	}
+	lines := strings.Split(strings.TrimSpace(s), "\n")
+	s = strings.TrimSpace(lines[len(lines)-1])
+	if r := []rune(s); len(r) > 160 {
+		s = string(r[:160]) + "…"
+	}
+	return s
 }
 
 // qemuNames maps Docker architectures to binfmt_misc entries.
@@ -189,7 +219,7 @@ func archChecks(ctx context.Context, e Env, host platform, images []string) []Ch
 		out = append(out, Check{"Image architectures", Warn, "under binfmt emulation (slower): " + strings.Join(emulated, ", "), ""})
 	}
 	if len(unknown) > 0 {
-		out = append(out, Check{"Image architectures", Warn, "could not verify: " + strings.Join(unknown, ", "), "private registry without credentials, or a single-platform image"})
+		out = append(out, Check{"Image architectures", Warn, "could not verify: " + strings.Join(unknown, ", "), "a private registry without credentials, a single-platform image, or a tag or digest the registry doesn't have"})
 	}
 	return out
 }
