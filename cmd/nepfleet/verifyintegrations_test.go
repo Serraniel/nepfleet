@@ -6,9 +6,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Serraniel/neptide/pkg/kuma"
 
@@ -68,11 +73,15 @@ func TestAskCaddyAndHomepage(t *testing.T) {
 		"http://127.0.0.1:3000/api/services": `[{"name":"Apps","services":[{"name":"App"}],"groups":[{"name":"Inner","services":[{"name":"Nested"}]}]}]`,
 	}
 	has, err := askCaddy(context.Background(), nil, r, s)
-	if err != nil || len(has) != 2 || !has["a.example.org"] || !has["b.example.org"] {
+	_, a := has["a.example.org"]
+	_, b := has["b.example.org"]
+	if err != nil || len(has) != 2 || !a || !b {
 		t.Errorf("caddy: %v, %v", has, err)
 	}
 	has, err = askHomepage(context.Background(), nil, r, s)
-	if err != nil || len(has) != 2 || !has["App"] || !has["Nested"] {
+	_, app := has["App"]
+	_, nested := has["Nested"]
+	if err != nil || len(has) != 2 || !app || !nested {
 		t.Errorf("homepage: %v, %v", has, err)
 	}
 	if _, err = askCaddy(context.Background(), nil, execRunner{}, s); err == nil || !strings.Contains(err.Error(), "can't connect") {
@@ -88,14 +97,73 @@ func TestOnStatusPage(t *testing.T) {
 		{"id": 3, "name": "Mine"}]`), &monitors); err != nil {
 		t.Fatal(err)
 	}
-	has := onStatusPage(monitors, "status", []int{1})
-	if listed, known := has["New"]; !has["App"] || !known || listed || !has["Mine"] {
+	has := onStatusPage(monitors, "status", []int{1}, map[int]string{1: "timeout"})
+	if n, ok := has["New"]; has["App"].unlisted || !ok || !n.unlisted || has["Mine"].unlisted {
 		t.Errorf("with a page: %v", has)
 	}
-	if has := onStatusPage(monitors, "", nil); !has["New"] {
+	if has["App"].down != "timeout" || has["Mine"].down != "" {
+		t.Errorf("down: %v", has)
+	}
+	if has := onStatusPage(monitors, "", nil, nil); has["New"].unlisted {
 		t.Errorf("without a page nothing is missing from it: %v", has)
 	}
 	if g := kumaGroups(map[string]string{"kuma.all.group.name": "All", "kuma.app.http.name": "App"}); !slices.Equal(g, []string{"All"}) {
 		t.Errorf("groups: %q", g)
+	}
+}
+
+func TestKumaDown(t *testing.T) {
+	// The shape of /api/status-page/heartbeat/<slug>, newest last, from a
+	// real Uptime Kuma 2.
+	beats := func(statuses ...int) string {
+		var b []string
+		for i, s := range statuses {
+			b = append(b, fmt.Sprintf(`{"status":%d,"time":"2026-12-27 04:%02d:00.000","msg":"m%d"}`, s, i, i))
+		}
+		return "[" + strings.Join(b, ",") + "]"
+	}
+	body := `{"heartbeatList":{` +
+		`"1":` + beats(1, 0, 0, 0, 0, 0) + `,` + // down for its last five
+		`"2":` + beats(0, 0, 0, 0, 1) + `,` + // back up
+		`"3":` + beats(0, 0, 0) + `,` + // too few to tell
+		`"4":` + beats(0, 0, 2, 0, 0) + `,` + // pending in between
+		`"5":` + strings.Replace(beats(0, 0, 0, 0, 0), `"msg":"m4"`, `"msg":""`, 1) + // no message
+		`},"uptimeList":{}}`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/status-page/heartbeat/status":
+			_, _ = io.WriteString(w, body)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	now := time.Date(2026, 12, 27, 4, 7, 0, 0, time.UTC)
+	down, err := kumaDown(context.Background(), srv.URL+"/", "status", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(down) != 2 || down[1] != "m5" || !strings.Contains(down[5], "see the monitor") {
+		t.Errorf("%v", down)
+	}
+	if down, err := kumaDown(context.Background(), srv.URL, "gone", now); err != nil || down != nil {
+		t.Errorf("no page: %v %v", down, err)
+	}
+	// Paused since: a minute apart, the last a day ago, so no finding.
+	if down, err := kumaDown(context.Background(), srv.URL, "status", now.Add(24*time.Hour)); err != nil || len(down) != 0 {
+		t.Errorf("paused: %v %v", down, err)
+	}
+	// From the target: one line, no escapes, cut short.
+	if m := kumaMsg("bad\x1b[31m\r\nline " + strings.Repeat("x", 300)); strings.ContainsAny(m, "\x1b\r\n") || len([]rune(m)) != 201 || !strings.HasPrefix(m, "bad [31m line x") {
+		t.Errorf("msg: %q", m)
+	}
+
+	// Newest last after sorting, whatever order Kuma sends them in.
+	shuffled := map[string][]kumaBeat{"7": {
+		{Status: 0, Time: "2026-12-27 04:05:00.000"}, {Status: 1, Time: "2026-12-27 04:06:00.000"},
+		{Status: 0, Time: "2026-12-27 04:01:00.000"}, {Status: 0, Time: "2026-12-27 04:02:00.000"},
+		{Status: 0, Time: "2026-12-27 04:03:00.000"}, {Status: 0, Time: "2026-12-27 04:04:00.000"}}}
+	if d := downMonitors(shuffled, now); len(d) != 0 {
+		t.Errorf("up last: %v", d)
 	}
 }

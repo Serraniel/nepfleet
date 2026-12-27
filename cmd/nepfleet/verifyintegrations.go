@@ -7,11 +7,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
+	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/Serraniel/neptide/pkg/kuma"
 
@@ -25,11 +29,18 @@ type integration struct {
 	template string
 	// wants are the names service labels ask it for.
 	wants func(labels map[string]string) []string
-	// has are the names it knows. False: it knows the name, but its status
-	// page doesn't list it.
-	has func(ctx context.Context, e *env, r deploy.Runner, s *fleet.Stack) (map[string]bool, error)
+	// has are the names it knows.
+	has func(ctx context.Context, e *env, r deploy.Runner, s *fleet.Stack) (map[string]known, error)
 	// missing says that it doesn't have a name.
 	missing string
+}
+
+// known is what an integration says about a name it knows.
+type known struct {
+	// unlisted: Kuma's status page doesn't list the monitor.
+	unlisted bool
+	// down: the monitor has been down for its last checks, and why.
+	down string
 }
 
 var integrations = []integration{
@@ -63,14 +74,20 @@ func (e *env) verifyIntegrations(ctx context.Context, r deploy.Runner, labels ma
 			for stack, services := range labels {
 				for service, l := range services {
 					for _, name := range in.wants(l) {
-						why := in.missing
-						if listed, known := has[name]; known {
-							if listed || slices.Contains(kumaGroups(l), name) {
+						detail := fmt.Sprintf(in.missing, name)
+						if k, ok := has[name]; ok {
+							// A group is down because a member is: that one says so.
+							group := slices.Contains(kumaGroups(l), name)
+							switch {
+							case k.down != "" && !group:
+								detail = fmt.Sprintf("Uptime Kuma's monitor %s has been down for its last %d checks: %s", name, kumaDownChecks, k.down)
+							case !k.unlisted || group:
 								continue
+							default:
+								detail = fmt.Sprintf("Uptime Kuma's status page doesn't list %s", name)
 							}
-							why = "Uptime Kuma's status page doesn't list %s"
 						}
-						found[stack] = append(found[stack], deploy.Finding{Service: service, Kind: deploy.FindingIntegration, Detail: fmt.Sprintf(why, name)})
+						found[stack] = append(found[stack], deploy.Finding{Service: service, Kind: deploy.FindingIntegration, Detail: detail})
 					}
 				}
 			}
@@ -159,17 +176,17 @@ func (e *env) statusPage(s *fleet.Stack) (string, error) {
 
 // askCaddy reads the host names in the configuration Caddy runs, from its
 // admin API, which only answers inside the container.
-func askCaddy(ctx context.Context, _ *env, r deploy.Runner, s *fleet.Stack) (map[string]bool, error) {
+func askCaddy(ctx context.Context, _ *env, r deploy.Runner, s *fleet.Stack) (map[string]known, error) {
 	var cfg any
 	if err := getInside(ctx, r, s, "caddy", "http://127.0.0.1:2019/config/", &cfg); err != nil {
 		return nil, err
 	}
-	has := map[string]bool{}
+	has := map[string]known{}
 	collect(cfg, "host", func(v any) {
 		names, _ := v.([]any)
 		for _, n := range names {
 			if h, ok := n.(string); ok {
-				has[strings.ToLower(h)] = true
+				has[strings.ToLower(h)] = known{}
 			}
 		}
 	})
@@ -177,18 +194,18 @@ func askCaddy(ctx context.Context, _ *env, r deploy.Runner, s *fleet.Stack) (map
 }
 
 // askHomepage reads the names of the services on the dashboard.
-func askHomepage(ctx context.Context, _ *env, r deploy.Runner, s *fleet.Stack) (map[string]bool, error) {
+func askHomepage(ctx context.Context, _ *env, r deploy.Runner, s *fleet.Stack) (map[string]known, error) {
 	var groups any
 	if err := getInside(ctx, r, s, "homepage", "http://127.0.0.1:3000/api/services", &groups); err != nil {
 		return nil, err
 	}
-	has := map[string]bool{}
+	has := map[string]known{}
 	collect(groups, "services", func(v any) {
 		services, _ := v.([]any)
 		for _, s := range services {
 			if m, ok := s.(map[string]any); ok {
 				if n, ok := m["name"].(string); ok {
-					has[n] = true
+					has[n] = known{}
 				}
 			}
 		}
@@ -199,7 +216,7 @@ func askHomepage(ctx context.Context, _ *env, r deploy.Runner, s *fleet.Stack) (
 // askKuma reads the names of Kuma's monitors, and which of them its status
 // page lists. AutoKuma (since 1.0) keeps
 // which ones it made in its own database: they carry no tag that says so.
-func askKuma(ctx context.Context, e *env, r deploy.Runner, s *fleet.Stack) (map[string]bool, error) {
+func askKuma(ctx context.Context, e *env, r deploy.Runner, s *fleet.Stack) (map[string]known, error) {
 	kumas, err := e.kumas()
 	if err != nil {
 		return nil, err
@@ -209,7 +226,8 @@ func askKuma(ctx context.Context, e *env, r deploy.Runner, s *fleet.Stack) (map[
 		return nil, errors.New("no credentials for it")
 	}
 	k := kumas[i]
-	c, err := kuma.Login(ctx, k.URL, k.Username, k.password, nil)
+	base := k.URL
+	c, err := kuma.Login(ctx, base, k.Username, k.password, kumaHTTP)
 	var dns *net.DNSError
 	if errors.As(err, &dns) {
 		// Its name only resolves for containers on its network. From the host
@@ -223,7 +241,8 @@ func askKuma(ctx context.Context, e *env, r deploy.Runner, s *fleet.Stack) (map[
 			return nil, aerr
 		}
 		for _, ip := range strings.Fields(string(raw)) {
-			if c, err = kuma.Login(ctx, "http://"+net.JoinHostPort(ip, "3001"), k.Username, k.password, nil); err == nil {
+			base = "http://" + net.JoinHostPort(ip, "3001")
+			if c, err = kuma.Login(ctx, base, k.Username, k.password, kumaHTTP); err == nil {
 				break
 			}
 		}
@@ -241,27 +260,137 @@ func askKuma(ctx context.Context, e *env, r deploy.Runner, s *fleet.Stack) (map[
 		return nil, fmt.Errorf("its status page: %w", err)
 	}
 	var listed []int
+	var down map[int]string
 	if slug != "" {
 		// Without the page, nothing is listed.
 		if listed, err = c.StatusPageMonitors(ctx, slug); err != nil && !strings.HasSuffix(err.Error(), "HTTP 404") {
 			return nil, err
 		}
+		// What its checks found, for the monitors on the page: the page's
+		// own heartbeats, which need no login.
+		// Without them (a slow Kuma, another response shape), the other
+		// checks still count: nothing is reported as down.
+		down, _ = kumaDown(ctx, base, slug, time.Now())
 	}
-	return onStatusPage(monitors, slug, listed), nil
+	return onStatusPage(monitors, slug, listed, down), nil
 }
 
 // onStatusPage says for each monitor whether the status page lists it, or
-// doesn't have to: only what NepFleet tagged goes there by itself.
-func onStatusPage(monitors []kuma.Monitor, slug string, listed []int) map[string]bool {
-	has := map[string]bool{}
+// doesn't have to: only what NepFleet tagged goes there by itself. And
+// whether it has been down.
+func onStatusPage(monitors []kuma.Monitor, slug string, listed []int, down map[int]string) map[string]known {
+	has := map[string]known{}
 	for _, m := range monitors {
 		ours := false
 		for _, t := range m.Tags {
 			ours = ours || t.Name == kuma.MatchTag
 		}
-		has[m.Name] = has[m.Name] || slug == "" || !ours || slices.Contains(listed, m.ID)
+		k, seen := has[m.Name]
+		ok := slug == "" || !ours || slices.Contains(listed, m.ID)
+		k.unlisted = !ok && (!seen || k.unlisted)
+		if why, isDown := down[m.ID]; isDown {
+			k.down = why
+		}
+		has[m.Name] = k
 	}
 	return has
+}
+
+// kumaDownChecks is how many checks in a row a monitor has to fail to count
+// as down: a single failure, or one while it starts, is no finding.
+const kumaDownChecks = 5
+
+// kumaHTTP is the one client for a Kuma: its login and its status page go
+// the same way.
+var kumaHTTP = &http.Client{Timeout: 15 * time.Second}
+
+// kumaDown reads a status page's heartbeats: the monitors whose last
+// kumaDownChecks checks all failed, with the last one's message.
+func kumaDown(ctx context.Context, base, slug string, now time.Time) (map[int]string, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimSuffix(base, "/")+"/api/status-page/heartbeat/"+url.PathEscape(slug), nil)
+	if err != nil {
+		return nil, err
+	}
+	res, err := kumaHTTP.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = res.Body.Close() }()
+	if res.StatusCode == http.StatusNotFound {
+		return nil, nil
+	} else if res.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("HTTP %d", res.StatusCode)
+	}
+	var page struct {
+		HeartbeatList map[string][]kumaBeat `json:"heartbeatList"`
+	}
+	if err := json.NewDecoder(io.LimitReader(res.Body, 8<<20)).Decode(&page); err != nil {
+		return nil, err
+	}
+	return downMonitors(page.HeartbeatList, now), nil
+}
+
+// kumaTime is how Kuma writes a beat's time, in UTC.
+const kumaTime = "2006-01-02 15:04:05.000"
+
+// kumaStale: the newest of the beats (sorted) is older than three of their
+// intervals and some slack, so the monitor stopped checking (paused):
+// its last failures say nothing about now.
+func kumaStale(beats []kumaBeat, now time.Time) bool {
+	first, err1 := time.Parse(kumaTime, beats[0].Time)
+	last, err2 := time.Parse(kumaTime, beats[len(beats)-1].Time)
+	if err1 != nil || err2 != nil {
+		return false // can't tell: report what the beats say
+	}
+	every := last.Sub(first) / time.Duration(len(beats)-1)
+	return now.Sub(last) > 3*every+10*time.Minute
+}
+
+// kumaMsg is a beat's message fit for a finding: it comes from the
+// monitored target (an error page, say), so no control characters, one
+// line, and short.
+func kumaMsg(s string) string {
+	s = strings.Join(strings.Fields(strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return ' '
+		}
+		return r
+	}, s)), " ")
+	if r := []rune(s); len(r) > 200 {
+		s = string(r[:200]) + "…"
+	}
+	return s
+}
+
+type kumaBeat struct {
+	Status int    `json:"status"` // 0 down, 1 up, 2 pending, 3 maintenance
+	Time   string `json:"time"`
+	Msg    string `json:"msg"`
+}
+
+func downMonitors(beats map[string][]kumaBeat, now time.Time) map[int]string {
+	down := map[int]string{}
+	for key, hb := range beats {
+		id, err := strconv.Atoi(key)
+		if err != nil || len(hb) < kumaDownChecks {
+			continue
+		}
+		hb = slices.Clone(hb)
+		// "2006-01-02 15:04:05.000" in UTC sorts as text.
+		slices.SortFunc(hb, func(a, b kumaBeat) int { return strings.Compare(a.Time, b.Time) })
+		last := hb[len(hb)-kumaDownChecks:]
+		if slices.ContainsFunc(last, func(b kumaBeat) bool { return b.Status != 0 }) || kumaStale(last, now) {
+			continue
+		}
+		// The public page often leaves the message out: then the monitor in
+		// Kuma itself says why.
+		why := kumaMsg(last[len(last)-1].Msg)
+		if why == "" {
+			why = "see the monitor in Uptime Kuma for why"
+		}
+		down[id] = why
+	}
+	return down
 }
 
 // getInside fetches a URL from inside the container of a stack's service.
