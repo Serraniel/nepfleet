@@ -21,6 +21,21 @@ type Step struct {
 	// Wait, if set, runs the step again every waitEvery until it succeeds
 	// or Wait has passed: for a machine that is rebooting.
 	Wait time.Duration `json:"-"`
+	// NewLogin runs the step over a connection of its own, never one
+	// shared with earlier steps: it shows that logging in still works.
+	NewLogin bool `json:"-"`
+}
+
+type newLoginKey struct{}
+
+// withNewLogin marks a context: SSH.Run logs in afresh for it.
+func withNewLogin(ctx context.Context) context.Context {
+	return context.WithValue(ctx, newLoginKey{}, true)
+}
+
+func newLogin(ctx context.Context) bool {
+	v, _ := ctx.Value(newLoginKey{}).(bool)
+	return v
 }
 
 // waitEvery is the pause between tries of a step with Wait; each try may
@@ -177,7 +192,11 @@ func RunBootstrap(ctx context.Context, run func(context.Context, string) ([]byte
 	}
 	for i, s := range steps {
 		fmt.Fprintf(w, "%d/%d %s\n", i+1, len(steps), s.Text)
-		if err := runStep(ctx, run, stepScript(s, r.Root, password), s.Wait); err != nil {
+		sctx := ctx
+		if s.NewLogin {
+			sctx = withNewLogin(ctx)
+		}
+		if err := runStep(sctx, run, stepScript(s, r.Root, password), s.Wait); err != nil {
 			return fmt.Errorf("step %d (%s) failed, and later steps did not run: %w", i+1, s.Text, sudoError(err, password))
 		}
 	}
