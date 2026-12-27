@@ -2,7 +2,7 @@
 
 // Package api serves the optional HTTP API used by nepfleet-ui.
 //
-// /healthz, /api/v1/info and /api/v1/openapi.yaml are open; everything else needs
+// /healthz, /api/v1/info, /api/v1/openapi.yaml and /api/v1/schemas/* are open; everything else needs
 // a bearer token (internal/auth) with a fitting scope, or a person's session.
 // openapi.yaml describes it all.
 package api
@@ -318,6 +318,7 @@ func Handler(o Options) http.Handler {
 		writeJSON(w, o.Info)
 	})
 	mux.HandleFunc("GET /api/v1/openapi.yaml", serveOpenAPI)
+	mux.HandleFunc("GET /api/v1/schemas/{file}", serveSchema)
 	l := newLimiter()
 	mux.HandleFunc("GET /api/v1/stacks", requireAuth(o, l, auth.ScopeRead, func(w http.ResponseWriter, r *http.Request) {
 		if o.Stacks == nil {

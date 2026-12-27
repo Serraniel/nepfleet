@@ -15,6 +15,7 @@ The server describes itself in [OpenAPI 3.1](../internal/api/openapi.yaml) at `G
 | `GET /healthz` | none | `204` |
 | `GET /api/v1/info` | none | name, version, API version |
 | `GET /api/v1/openapi.yaml` | none | the OpenAPI document |
+| `GET /api/v1/schemas/{fleet,stack,host,template}.schema.json` | none | the JSON Schemas this release reads those files with, for editors such as the app's |
 | `GET /api/v1/stacks` | read | the stacks the token covers, each with `state` (`running`, `unhealthy`, `partial` or `stopped`) when it runs on this host in compose mode, and `problems` when something keeps it from being planned or updated (see below) |
 | `GET /api/v1/stacks/{name}` | read | one stack, as the list has it |
 | `GET /api/v1/templates` | read | per template source of the fleet: its commit and its catalogue (the `index.json` format); templates that don't validate are listed as `invalid` and not offered; templates that need a newer NepFleet are listed under `needsNewer`, one line each saying which release, and not offered either; `installed` names the templates that stacks on the server's host use, so a form can say what a template needs that isn't there (Caddy for a domain, Uptime Kuma for monitors) |

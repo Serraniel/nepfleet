@@ -43,6 +43,27 @@ paths:
           content:
             application/yaml:
               schema: { type: string }
+  /api/v1/schemas/{file}:
+    get:
+      tags: [server]
+      operationId: schema
+      summary: "This release's JSON Schema of fleet.yaml, stack.yaml, hosts/*.yaml or template.yaml"
+      description: >-
+        For editors: the schemas the server's own release reads these files with, as
+        in schemas/ of the nepfleet repository.
+      security: []
+      parameters:
+        - name: file
+          in: path
+          required: true
+          schema: { type: string, enum: [fleet.schema.json, stack.schema.json, host.schema.json, template.schema.json] }
+      responses:
+        "200":
+          description: The schema
+          content:
+            application/schema+json:
+              schema: { type: object }
+        "404": { description: No such schema }
   /api/v1/info:
     get:
       tags: [server]
