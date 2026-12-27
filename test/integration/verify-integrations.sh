@@ -14,7 +14,7 @@ sed -i 's#- "80:80"#- "127.0.0.1:18080:80"#; s#- "443:443/udp"#- "127.0.0.1:1844
 grep -q '127.0.0.1:18443:443"' "$TPL/system/caddy/compose.yaml" || { echo "FAIL: Caddy's ports weren't moved"; exit 1; }
 fail() { echo "FAIL: $*"; exit 1; }
 cleanup() {
-  for p in vi-probe vi-kuma vi-homepage vi-caddy; do docker compose -p $p down -v >/dev/null 2>&1 || true; done
+  for p in vi-tls vi-probe vi-kuma vi-homepage vi-caddy; do docker compose -p $p down -v >/dev/null 2>&1 || true; done
   docker network rm $NET >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
