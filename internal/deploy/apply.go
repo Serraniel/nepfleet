@@ -212,10 +212,10 @@ func Apply(ctx context.Context, r Runner, p *Plan, out *render.Output, o Options
 		if err := writeManifest(p.Dir, out.Files, pins, o); err != nil {
 			return res, err
 		}
-		if err := clearMark(p.Dir); err != nil {
-			return res, fmt.Errorf("the migration finished, but its mark stays: %w", err)
-		}
 		g.discard(context.WithoutCancel(ctx))
+		// The manifest records the new version now, so a mark that can't be
+		// removed is one the next plan sees through: no failed apply for it.
+		_ = clearMark(p.Dir)
 		return res, nil
 	}
 	res.LockChanged = false // the new pins did not run successfully; never ask to commit them
@@ -257,6 +257,11 @@ func Apply(ctx context.Context, r Runner, p *Plan, out *render.Output, o Options
 		if rerr := g.restore(ctx); rerr != nil {
 			return res, fmt.Errorf("%w; restoring the data snapshot failed, so the stack stays stopped rather than run the previous version on changed data: %w", err, rerr)
 		}
+		// The data is as before the migration, whatever happens next: no
+		// longer half migrated. (Not for a stack that took no snapshot.)
+		if g.holdsData() {
+			_ = clearMark(p.Dir)
+		}
 	}
 	// The failed attempt may have moved local tags: put back what they were,
 	// then re-pin the previous digests on top.
@@ -271,10 +276,9 @@ func Apply(ctx context.Context, r Runner, p *Plan, out *render.Output, o Options
 		return res, fmt.Errorf("%w; the previous version did not come back up either: %w", err, rerr)
 	}
 	g.discard(ctx)
-	// Back on the previous version, with its data: nothing half done.
-	if cerr := clearMark(p.Dir); cerr != nil {
-		return res, fmt.Errorf("%w: %w; removing the migration's mark failed: %w", ErrRolledBack, err, cerr)
-	}
+	// Back on the previous version, which copes with the data as it is
+	// (restored, or rollback: revert): nothing half done.
+	_ = clearMark(p.Dir)
 	return res, fmt.Errorf("%w: %w", ErrRolledBack, err)
 }
 

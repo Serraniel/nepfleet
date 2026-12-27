@@ -127,6 +127,18 @@ func TestPlanAfterInterruptedMigration(t *testing.T) {
 		t.Error("reconcile would apply it by itself")
 	}
 
+	// Killed after the manifest recorded 2.0.0, before the mark went: the
+	// migration finished, so a later change gets no warning.
+	pr = migratePrepared(t, "2.0.0", "2.0.0", m)
+	if err := os.WriteFile(filepath.Join(pr.plan.Dir, ".nepfleet", "migration.json"), []byte(mark), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	pr.plan.Changes = []deploy.Change{{}}
+	(&env{}).planMigration(pr)
+	if len(pr.plan.Destructive) != 0 {
+		t.Errorf("stale mark: %q", pr.plan.Destructive)
+	}
+
 	// Without changes nothing applies, so nothing to confirm.
 	pr = migratePrepared(t, "1.0.0", "1.0.0")
 	if err := os.WriteFile(filepath.Join(pr.plan.Dir, ".nepfleet", "migration.json"), []byte(mark), 0o600); err != nil {

@@ -121,6 +121,11 @@ func interruptedWarning(dir string) string {
 	case m == nil:
 		return ""
 	}
+	// Killed after the manifest recorded another version (the new one,
+	// before the mark went): the migration finished, and the mark is stale.
+	if man, err := deploy.Applied(dir); err == nil && man != nil && man.TemplateVersion != m.From {
+		return ""
+	}
 	return fmt.Sprintf("a migration from template version %s to %s started at %s and never finished (NepFleet was stopped during it): the data may be half migrated. "+
 		"Look at the stack before going on. The copies of its volumes taken before it may still be there: docker volume ls --filter label=neptide.snapshot.time",
 		m.From, m.To, m.Started.Local().Format("2006-01-02 15:04"))
