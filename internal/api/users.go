@@ -4,6 +4,7 @@ package api
 
 import (
 	"encoding/base64"
+	"errors"
 	"net/http"
 	"regexp"
 	"slices"
@@ -87,12 +88,13 @@ func registerUsers(mux *http.ServeMux, o Options, l *limiter) {
 			http.Error(w, "no such user", http.StatusNotFound)
 			return
 		}
-		// Someone must be left who can manage people.
-		if len(all) > 1 && !slices.ContainsFunc(all, func(u auth.User) bool { return u.Name != name && u.EffectiveRole() == auth.ScopeAdmin }) {
-			http.Error(w, name+" is the last admin; make someone else admin first", http.StatusConflict)
-			return
-		}
-		if err := o.Accounts.Users.Remove(name); writeErr(w, err) {
+		if err := o.Accounts.Users.Remove(name); err != nil {
+			// Checked by the store, under its lock.
+			if errors.Is(err, auth.ErrLastAdmin) {
+				http.Error(w, err.Error(), http.StatusConflict)
+				return
+			}
+			writeErr(w, err)
 			return
 		}
 		logf("api: %q removed user %q (token %s)", t.Name, name, t.ID)

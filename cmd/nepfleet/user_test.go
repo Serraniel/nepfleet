@@ -7,7 +7,9 @@ import (
 	"encoding/base64"
 	"io"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/go-webauthn/webauthn/webauthn"
@@ -92,6 +94,41 @@ func TestUserRoles(t *testing.T) {
 	}
 	if err := cmdUser([]string{"role", "Bob", "owner", "--state", state}, io.Discard, io.Discard); err == nil {
 		t.Error("an unknown role")
+	}
+	// Bob is the only admin now: removing him would leave Ada, who can't
+	// manage people.
+	if err := cmdUser([]string{"remove", "Bob", "--state", state}, io.Discard, io.Discard); err == nil || !strings.Contains(err.Error(), "last admin") {
+		t.Errorf("removing the last admin: %v", err)
+	}
+	if err := cmdUser([]string{"remove", "Ada", "--state", state}, io.Discard, io.Discard); err != nil {
+		t.Errorf("removing a non-admin: %v", err)
+	}
+	// The very last person may go: setup opens again.
+	if err := cmdUser([]string{"remove", "Bob", "--state", state}, io.Discard, io.Discard); err != nil {
+		t.Errorf("removing the last person: %v", err)
+	}
+}
+
+// Changes at once can't leave the server without an admin: the check is
+// under the store's lock.
+func TestLastAdminUnderConcurrency(t *testing.T) {
+	for range 20 {
+		store := &auth.UserStore{Dir: t.TempDir()}
+		for _, n := range []string{"Ada", "Bob"} {
+			u, _ := auth.NewUser(n)
+			u.Role = auth.ScopeAdmin
+			if err := store.Add(u, false); err != nil {
+				t.Fatal(err)
+			}
+		}
+		var wg sync.WaitGroup
+		wg.Go(func() { _ = store.SetRole("Ada", auth.ScopeRead, nil) })
+		wg.Go(func() { _ = store.Remove("Bob") })
+		wg.Wait()
+		all, _ := store.List()
+		if !slices.ContainsFunc(all, func(u auth.User) bool { return u.EffectiveRole() == auth.ScopeAdmin }) {
+			t.Fatalf("no admin left: %+v", all)
+		}
 	}
 }
 

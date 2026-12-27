@@ -43,6 +43,9 @@ type User struct {
 	Stacks []string `json:"stacks,omitempty"`
 }
 
+// ErrLastAdmin refuses a change that would leave no admin among people.
+var ErrLastAdmin = errors.New("no admin would be left")
+
 // UserRoles are the roles a person can have, least first.
 var UserRoles = []string{ScopeRead, ScopeApply, ScopeEdit, ScopeAdmin}
 
@@ -88,7 +91,7 @@ func (s *UserStore) SetRole(name, role string, stacks []string) error {
 	}
 	if role != ScopeAdmin && all[i].EffectiveRole() == ScopeAdmin &&
 		!slices.ContainsFunc(all, func(u User) bool { return u.Name != name && u.EffectiveRole() == ScopeAdmin }) {
-		return fmt.Errorf("%s is the last admin; make someone else admin first", name)
+		return fmt.Errorf("%w: %s is the last admin; make someone else admin first", ErrLastAdmin, name)
 	}
 	all[i].Role, all[i].Stacks = role, slices.Clone(stacks)
 	return s.save(all)
@@ -402,6 +405,13 @@ func (s *UserStore) Remove(name string) error {
 	i := slices.IndexFunc(all, func(u User) bool { return u.Name == name })
 	if i < 0 {
 		return fmt.Errorf("no user %q", name)
+	}
+	// Under the lock, so two changes at once can't each leave the other
+	// admin: someone must stay who can manage people. Removing the very
+	// last person is allowed; setup then opens again.
+	if len(all) > 1 && all[i].EffectiveRole() == ScopeAdmin &&
+		!slices.ContainsFunc(all, func(u User) bool { return u.Name != name && u.EffectiveRole() == ScopeAdmin }) {
+		return fmt.Errorf("%w: %s is the last admin; make someone else admin first", ErrLastAdmin, name)
 	}
 	return s.save(slices.Delete(all, i, i+1))
 }
