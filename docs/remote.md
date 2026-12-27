@@ -31,6 +31,14 @@ nepfleet doctor --security       # on this host
 
 It lists the worst first: password or root login over SSH, whether a firewall runs and that Docker's published ports bypass it, what listens beyond the machine (databases and the Docker API are flagged), automatic updates, pending reboots, privileged containers, `docker` group members, and whether anything bans repeated failed logins.
 
+It also reports, as warnings only (never as problems that notify):
+
+- **Time:** whether the clock is synchronized (`timedatectl`). TLS, sign-in codes and backups need the right time.
+- **Kernel settings** that differ from this baseline: `kernel.kptr_restrict=2`, `kernel.dmesg_restrict=1`, `kernel.unprivileged_bpf_disabled=1` (or 2), `kernel.yama.ptrace_scope=1` (or stricter), `accept_redirects=0` (IPv4 and IPv6), `send_redirects=0`, `accept_source_route=0`, `tcp_syncookies=1`, `fs.protected_hardlinks=1` and `fs.protected_symlinks=1`. Two common hardening items are left out on purpose: `ip_forward=0` (Docker needs forwarding) and strict `rp_filter=1` (it breaks WireGuard and hosts with several networks).
+- **Confinement:** whether AppArmor or SELinux confines containers. NepFleet never turns either on or off.
+- **Swap:** none on a machine with less than 4 GiB of memory, where the kernel then kills a container when memory runs out.
+- **Container logs:** whether Docker's `json-file` logs are rotated (`log-opts` `max-size` in `/etc/docker/daemon.json`), as they otherwise grow until the disk is full.
+
 - **Compared with your fleet:** `doctor --security` in a fleet also names what Docker publishes for projects the fleet doesn't manage on this host, and who publishes each flagged database. Containers this user can't see through Docker show only as listening ports.
 - **For the UI and alerts:** `--json` prints the findings. `--notify` sends problems new since the last check to the fleet's channels as `host.security_problem`, once each, so run it on a schedule. A problem that was fixed and comes back counts as new.
 - **Read-only:** a fixed script with no `sudo`, so it changes nothing. `--notify` only keeps what it reported, in `<state>/security`.
