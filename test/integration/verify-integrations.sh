@@ -30,7 +30,15 @@ stack vi-kuma '  template: {source: official, name: uptime-kuma}
 head -c 18 /dev/urandom | base64 | tr -d '\n' | "$NF" secret set vi-kuma KUMA_PASSWORD >/dev/null
 git add -A && git commit -qm init
 
-apply() { "$NF" apply --yes --wait 240s "$@" > "$T/apply" 2>&1 || { tail -40 "$T/apply"; fail "apply $*"; }; }
+apply() { "$NF" apply --yes --wait 240s "$@" > "$T/apply" 2>&1 || { tail -40 "$T/apply"; ports; fail "apply $*"; }; }
+# Caddy's ports are sometimes taken on CI runners ("0.0.0.0:443: address
+# already in use") with nothing of the earlier steps on them: say who has them.
+ports() {
+  echo "--- listening on 80 and 443:"
+  { sudo -n ss -Hltnup 2>/dev/null || ss -Hltnu; } | grep -E ':(80|443)\s' || echo "(nothing)"
+  echo "--- containers:"
+  docker ps -a --format '{{.Names}}  {{.Status}}  {{.Ports}}'
+}
 clean() { # WHAT: within three minutes
   for _ in $(seq 36); do
     if "$NF" verify > "$T/out" 2>&1; then echo "ok   clean: $1"; return; fi
