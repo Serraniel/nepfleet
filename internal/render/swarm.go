@@ -4,6 +4,7 @@ package render
 
 import (
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -269,6 +270,58 @@ func mapDelete(m *yaml.Node, key string) {
 }
 
 // listToMap converts ["a=b", "c"] labels to {a: b, c: ""}.
+// labelsToMap is listToMap for a compose file before docker compose reads
+// it: Compose interpolates "key=value" whole in a list, but only the values
+// of a mapping. A variable in a label's key (caddy.basic_auth.${USER})
+// would stay as written, so it's expanded here with the stack's values.
+func labelsToMap(seq *yaml.Node, env map[string]string) *yaml.Node {
+	out := listToMap(seq)
+	for i := 0; i < len(out.Content); i += 2 {
+		if k := out.Content[i]; strings.Contains(k.Value, "$") {
+			k.Value = interpolateKey(k.Value, env)
+		}
+	}
+	return out
+}
+
+var keyVar = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)(?:(:?[-?+])([^}]*))?\}|\$([A-Za-z_][A-Za-z0-9_]*)`)
+
+// interpolateKey expands ${VAR}, ${VAR:-def}, ${VAR-def}, ${VAR:+alt},
+// ${VAR:?err} and $VAR as Compose does; $$ is a literal $.
+func interpolateKey(s string, env map[string]string) string {
+	s = strings.ReplaceAll(s, "$$", "\x00")
+	s = keyVar.ReplaceAllStringFunc(s, func(m string) string {
+		g := keyVar.FindStringSubmatch(m)
+		name, op, arg := g[1], g[2], g[3]
+		if name == "" {
+			name = g[4]
+		}
+		v, ok := env[name]
+		switch op {
+		case ":-":
+			if v == "" {
+				return arg
+			}
+		case "-":
+			if !ok {
+				return arg
+			}
+		case ":+":
+			if v != "" {
+				return arg
+			}
+			return ""
+		case "+":
+			if ok {
+				return arg
+			}
+			return ""
+		}
+		return v
+	})
+	return strings.ReplaceAll(s, "\x00", "$")
+}
+
 func listToMap(seq *yaml.Node) *yaml.Node {
 	out := &yaml.Node{Kind: yaml.MappingNode}
 	for _, item := range seq.Content {

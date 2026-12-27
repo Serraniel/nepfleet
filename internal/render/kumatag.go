@@ -24,7 +24,7 @@ var kumaEntities = map[string]bool{"tag": true, "notification": true, "docker_ho
 // maintenance windows skipped it, and removal didn't wait for it (#457).
 // Services that use extends are left alone, and so are tag_names labels
 // that aren't plain JSON.
-func WithKumaTag(compose []byte, host, stack string) ([]byte, error) {
+func WithKumaTag(compose []byte, host, stack string, env map[string]string) ([]byte, error) {
 	if host == "" {
 		return compose, nil
 	}
@@ -50,7 +50,7 @@ func WithKumaTag(compose []byte, host, stack string) ([]byte, error) {
 			continue
 		}
 		if labels.Kind == yaml.SequenceNode {
-			labels = listToMap(labels)
+			labels = labelsToMap(labels, env)
 		}
 		if labels.Kind != yaml.MappingNode {
 			continue
