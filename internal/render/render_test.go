@@ -613,6 +613,19 @@ func TestDockerGIDBuiltin(t *testing.T) {
 	}
 }
 
+func TestMetricsTokenGenerated(t *testing.T) {
+	f, tpl := setup(t)
+	tpl.Spec.Generate = append(tpl.Spec.Generate, template.Generate{Name: "SCRAPE", Kind: template.KindMetricsToken})
+	out, err := Render(Input{Fleet: f, Stack: stack(map[string]string{"DOMAIN": "app.example.org"}), Template: tpl})
+	must(t, err)
+	if tok := out.Generated["SCRAPE"]; !strings.HasPrefix(tok, "nft_") || len(tok) < 40 {
+		t.Errorf("token = %q", tok)
+	}
+	if out.Tokens["SCRAPE"] != "metrics" || len(out.Tokens) != 1 {
+		t.Errorf("Tokens = %v, want only SCRAPE (metrics)", out.Tokens)
+	}
+}
+
 func TestNotifyTokenGenerated(t *testing.T) {
 	f, tpl := setup(t)
 	tpl.Spec.Generate = append(tpl.Spec.Generate, template.Generate{Name: "ALERTS", Kind: template.KindNotifyToken})

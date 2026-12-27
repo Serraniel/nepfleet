@@ -20,7 +20,7 @@ Templates declare what they expose with `supports.metrics` and [labels](spec/tem
 
 ## NepFleet's own metrics
 
-`nepfleet serve` answers `GET /metrics` with a [read token](api.md):
+`nepfleet serve` answers `GET /metrics` with a token of scope `metrics`, which reads nothing else (`nepfleet token create --name prometheus --scope metrics --expires 365d`), or a [read token](api.md), which sees only its stacks:
 
 ```yaml
 # In a Prometheus you configure yourself
@@ -42,6 +42,6 @@ An alert on a recent rollback:
   expr: time() - nepfleet_stack_last_event_timestamp_seconds{event="apply.rolled_back"} < 3600
 ```
 
-The `prometheus` template doesn't scrape this by itself, as it needs the token.
+A template can have NepFleet make the token for its stack: `generate: [{name: NEPFLEET_METRICS_TOKEN, kind: metrics-token}]` ([template format](spec/template.md)).
 
 **Not yet:** dashboards and alert rules shipped by templates, per-container metrics through cAdvisor, and metrics on swarm.

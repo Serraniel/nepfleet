@@ -373,8 +373,8 @@ func values(in Input, env map[string]string, out *Output) error {
 				return err
 			}
 			out.Generated[g.Name] = v
-			if g.Kind == template.KindNotifyToken {
-				out.Tokens[g.Name] = "notify"
+			if scope := template.TokenScope(g.Kind); scope != "" {
+				out.Tokens[g.Name] = scope
 			}
 		}
 		env[g.Name] = v

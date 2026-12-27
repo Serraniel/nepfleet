@@ -51,7 +51,7 @@ func writeMetrics(w io.Writer, info Info, stacks int, last map[[2]string]time.Ti
 func serveMetrics(o Options) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		t, _ := TokenFrom(r.Context())
-		allow := func(stack string) bool { return stack != "" && t.Allows(auth.ScopeRead, stack) }
+		allow := func(stack string) bool { return stack != "" && t.Allows(auth.ScopeMetrics, stack) }
 		count := 0
 		if o.Stacks != nil {
 			all, err := o.Stacks()
