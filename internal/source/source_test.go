@@ -178,3 +178,49 @@ func TestRevised(t *testing.T) {
 		t.Errorf("missing template: %s", got)
 	}
 }
+
+// No network: a source cached before still loads, at its pins too, with one
+// warning per run, not one failed fetch per stack.
+func TestFetchFailsUsesCache(t *testing.T) {
+	root := t.TempDir()
+	repo := filepath.Join(root, "catalogue")
+	if err := os.MkdirAll(repo, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	run(t, repo, "init", "-q")
+	writeDemo(t, repo, "1.0.0")
+	run(t, repo, "add", "-A")
+	run(t, repo, "commit", "-qm", "one")
+	pin := run(t, repo, "rev-parse", "HEAD")
+	f := &fleet.Fleet{Dir: root}
+	f.Spec.TemplateSources = []fleet.Source{{Name: "official", URL: repo}}
+	ref := fleet.TemplateRef{Source: "official", Name: "demo"}
+	cache := filepath.Join(root, "cache")
+	if _, _, err := (&Resolver{Fleet: f, Cache: cache}).Template(ref); err != nil {
+		t.Fatal(err)
+	}
+
+	// The remote goes away.
+	if err := os.Rename(repo, repo+".gone"); err != nil {
+		t.Fatal(err)
+	}
+	var warn strings.Builder
+	r := &Resolver{Fleet: f, Cache: cache, Warn: &warn}
+	for range 2 { // two stacks of the same source
+		if tpl, _, err := r.Template(ref); err != nil || tpl.Spec.Version != "1.0.0" {
+			t.Fatalf("from the cache: %v", err)
+		}
+	}
+	if _, _, err := r.TemplateAt(ref, pin); err != nil {
+		t.Errorf("pinned, from the cache: %v", err)
+	}
+	if n := strings.Count(warn.String(), "couldn't fetch template source official"); n != 1 {
+		t.Errorf("%d warnings: %s", n, warn.String())
+	}
+
+	// Never cached: that still fails.
+	f.Spec.TemplateSources = []fleet.Source{{Name: "official", URL: repo}}
+	if _, _, err := (&Resolver{Fleet: f, Cache: filepath.Join(root, "empty")}).Template(ref); err == nil {
+		t.Error("a source never cached loaded without its remote")
+	}
+}

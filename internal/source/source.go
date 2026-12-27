@@ -10,6 +10,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -31,6 +32,9 @@ type Resolver struct {
 	Cache string
 	// Offline skips fetching and uses the cached clone as is.
 	Offline bool
+	// Warn, if set, gets a line when a fetch failed and the cached clone is
+	// used instead (no network, the remote down).
+	Warn io.Writer
 
 	resolved map[string]Resolved
 }
@@ -174,6 +178,7 @@ func (r *Resolver) clone(src fleet.Source) (Resolved, error) {
 	if ref == "" {
 		ref = "main"
 	}
+	var fetchErr error
 	if _, err := os.Stat(filepath.Join(dir, ".git")); errors.Is(err, os.ErrNotExist) {
 		if r.Offline {
 			return Resolved{}, fmt.Errorf("source %s is not cached and --offline is set", src.Name)
@@ -187,9 +192,10 @@ func (r *Resolver) clone(src fleet.Source) (Resolved, error) {
 	} else if url, _ := git(dir, "remote", "get-url", "origin"); url != src.URL {
 		return Resolved{}, fmt.Errorf("cached source %s points at %s, fleet.yaml says %s; remove %s", src.Name, url, src.URL, dir)
 	} else if !r.Offline {
-		if _, err := git(dir, "fetch", "--quiet", "--tags", "--force", "origin"); err != nil {
-			return Resolved{}, err
-		}
+		// The clone has every commit fetched before, so the lock pins
+		// still load: carry on with it rather than fail each stack.
+		// Resolve then keeps it, so the fetch isn't tried for each.
+		_, fetchErr = git(dir, "fetch", "--quiet", "--tags", "--force", "origin")
 	}
 	// A branch follows origin; a tag or commit is used as is.
 	target := ref
@@ -202,6 +208,9 @@ func (r *Resolver) clone(src fleet.Source) (Resolved, error) {
 	commit, err := git(dir, "rev-parse", "HEAD")
 	if err != nil {
 		return Resolved{}, err
+	}
+	if fetchErr != nil && r.Warn != nil {
+		fmt.Fprintf(r.Warn, "nepfleet: couldn't fetch template source %s, so newer templates there aren't seen; using the cached copy at %.12s: %v\n", src.Name, commit, fetchErr)
 	}
 	return Resolved{Dir: dir, Commit: commit}, nil
 }
