@@ -99,7 +99,7 @@ func stackKumaURL(container string) string {
 // here), or "".
 func reachable(ips []string, port string, timeout time.Duration) string {
 	for _, ip := range ips {
-		c, err := net.DialTimeout("tcp", net.JoinHostPort(ip, port), timeout)
+		c, err := net.DialTimeout("tcp", net.JoinHostPort(ip, port), timeout) //nolint:gosec // addresses of our own Kuma container, from docker inspect
 		if err == nil {
 			_ = c.Close()
 			return ip
