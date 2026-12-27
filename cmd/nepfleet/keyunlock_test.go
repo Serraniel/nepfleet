@@ -111,3 +111,37 @@ func TestUnlockThroughSSHAdd(t *testing.T) {
 		t.Errorf("not in the agent: %s", out)
 	}
 }
+
+// key unlock uses the control daemon's own agent when it answers, with no
+// SSH_AUTH_SOCK in the shell (#471): that's the agent its tunnels use.
+func TestKeyUnlockUsesDaemonAgent(t *testing.T) {
+	if _, err := exec.LookPath("ssh-agent"); err != nil {
+		t.Skip("ssh-agent isn't installed")
+	}
+	dir := t.TempDir()
+	t.Setenv("NEPFLEET_CONTROL_DIR", dir)
+	t.Setenv("SSH_AUTH_SOCK", "")
+	var out bytes.Buffer
+	// No daemon: the advice to start one.
+	err := cmdKeyUnlock([]string{"unlock", filepath.Join(dir, "k")}, &out, &out)
+	if err == nil || !strings.Contains(err.Error(), "no SSH agent runs here") {
+		t.Fatalf("without an agent: %v", err)
+	}
+	sock, stop, err := remote.StartAgent(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stop()
+	out.Reset()
+	// The test has no terminal, so it stops at the passphrase: past the agent.
+	err = cmdKeyUnlock([]string{"unlock", filepath.Join(dir, "k")}, &out, &out)
+	if err != nil && strings.Contains(err.Error(), "no SSH agent runs here") {
+		t.Fatalf("the daemon's agent wasn't used: %v", err)
+	}
+	if got := os.Getenv("SSH_AUTH_SOCK"); got != sock {
+		t.Errorf("SSH_AUTH_SOCK = %q, want the daemon's %q", got, sock)
+	}
+	if !strings.Contains(out.String(), "daemon's SSH agent") {
+		t.Errorf("output: %q", out.String())
+	}
+}
