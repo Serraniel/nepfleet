@@ -45,6 +45,10 @@ type OIDC struct {
 	RedirectURL string
 	// Allow holds verified email addresses, sub:<subject> and group:<name>.
 	Allow []string
+	// Roles gives people a role from the provider at each sign-in, as
+	// "<who>=<role>" with who as in Allow (group:ops=apply). The highest
+	// role that fits wins; nobody fitting keeps the role they have.
+	Roles []string
 
 	mu       sync.Mutex
 	provider *oidc.Provider
@@ -76,7 +80,40 @@ func (o *OIDC) CheckOIDC() error {
 	case len(o.Allow) == 0:
 		return errors.New("needs a list of who may sign in")
 	}
+	for _, r := range o.Roles {
+		who, role, ok := strings.Cut(r, "=")
+		if !ok || who == "" || who == "group:" || who == "sub:" {
+			return fmt.Errorf("role mapping %q is <who>=<role>, as group:ops=apply", r)
+		}
+		if err := auth.CheckRole(role, nil); err != nil {
+			return fmt.Errorf("role mapping %q: %w", r, err)
+		}
+	}
 	return nil
+}
+
+// roleFor is the highest role the mappings give someone, if any fits.
+func (o *OIDC) roleFor(c oidcClaims) (string, bool) {
+	best := -1
+	for _, r := range o.Roles {
+		who, role, _ := strings.Cut(r, "=")
+		if !c.matches(who) {
+			continue
+		}
+		if i := slices.Index(auth.UserRoles, role); i > best {
+			best = i
+		}
+	}
+	if best < 0 {
+		return "", false
+	}
+	return auth.UserRoles[best], true
+}
+
+// wantsGroups says whether a setting needs the provider's groups claim.
+func (o *OIDC) wantsGroups() bool {
+	group := func(a string) bool { return strings.HasPrefix(a, "group:") }
+	return slices.ContainsFunc(o.Allow, group) || slices.ContainsFunc(o.Roles, group)
 }
 
 // discover asks the provider about itself, when first needed: a provider that is
@@ -99,7 +136,7 @@ func (o *OIDC) discover(ctx context.Context) (*oidc.Provider, error) {
 func (o *OIDC) config(p *oidc.Provider) *oauth2.Config {
 	scopes := []string{oidc.ScopeOpenID, "profile", "email"}
 	// Only when needed: some providers refuse a scope they don't know.
-	if slices.ContainsFunc(o.Allow, func(a string) bool { return strings.HasPrefix(a, "group:") }) {
+	if o.wantsGroups() {
 		scopes = append(scopes, "groups")
 	}
 	return &oauth2.Config{
@@ -228,23 +265,20 @@ func sameEmail(a, b string) bool {
 // allowed says whether the list lets someone in. An email counts only if the
 // provider has verified it, or anyone could claim one.
 func (o *OIDC) allowed(c oidcClaims) bool {
-	for _, a := range o.Allow {
-		switch {
-		case strings.HasPrefix(a, "sub:"):
-			if c.Subject != "" && strings.TrimPrefix(a, "sub:") == c.Subject {
-				return true
-			}
-		case strings.HasPrefix(a, "group:"):
-			if slices.Contains(c.Groups, strings.TrimPrefix(a, "group:")) {
-				return true
-			}
-		default:
-			if c.EmailVerified && c.Email != "" && sameEmail(a, c.Email) {
-				return true
-			}
-		}
+	return slices.ContainsFunc(o.Allow, c.matches)
+}
+
+// matches says whether an entry of Allow or Roles fits someone: sub:, group:,
+// or a verified email.
+func (c oidcClaims) matches(a string) bool {
+	switch {
+	case strings.HasPrefix(a, "sub:"):
+		return c.Subject != "" && strings.TrimPrefix(a, "sub:") == c.Subject
+	case strings.HasPrefix(a, "group:"):
+		return slices.Contains(c.Groups, strings.TrimPrefix(a, "group:"))
+	default:
+		return c.EmailVerified && c.Email != "" && sameEmail(a, c.Email)
 	}
-	return false
 }
 
 // withUserInfo asks the provider for what its ID tokens leave out (Authelia does,
@@ -372,7 +406,9 @@ func (a *Accounts) oidcRoutes(mux *http.ServeMux, open guardedRoute, origins []s
 		}
 		claims := parseClaims(m)
 		claims.Subject = id.Subject
-		if !o.allowed(claims) {
+		// UserInfo when the ID token leaves out what the list or the role
+		// mappings go by.
+		if !o.allowed(claims) || (len(o.Roles) > 0 && claims.Groups == nil && o.wantsGroups()) {
 			claims = withUserInfo(ctx, p, token, claims)
 		}
 		if !o.allowed(claims) {
@@ -381,6 +417,17 @@ func (a *Accounts) oidcRoutes(mux *http.ServeMux, open guardedRoute, origins []s
 		u, err := a.Users.EnsureExternal(oidcUserID(o.Issuer, id.Subject), claims.displayName())
 		if err != nil {
 			return err
+		}
+		// The provider decides the role of people its mappings fit, at every
+		// sign-in, so a group change there counts here from the next one.
+		if role, ok := o.roleFor(claims); ok && (role != u.EffectiveRole() || len(u.Stacks) > 0) {
+			if err := a.Users.SetRole(u.Name, role, nil); err != nil {
+				// The last admin stays admin; they still get in.
+				logf("api: %q keeps role %s: %v", u.Name, u.EffectiveRole(), err)
+			} else {
+				logf("api: %q is %s, from the identity provider", u.Name, role)
+				u.Role, u.Stacks = role, nil
+			}
 		}
 		// A user exists now, even if they're removed later: the logged token is spent.
 		a.mu.Lock()
