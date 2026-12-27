@@ -109,11 +109,13 @@ services:
 networks: {ingress: {name: $NET, external: true}}
 EOF
 git add -A && git commit -qm "add tls probe"
+# The name resolves before the monitor exists: a first check that can't
+# resolve it may leave the monitor down for minutes (Kuma caches lookups).
+docker network disconnect $NET vi-caddy-caddy-1
+docker network connect --alias tls.vi.home.arpa $NET vi-caddy-caddy-1
 apply vi-tls
 [ "$(docker inspect vi-tls-web-1 --format '{{index .Config.Labels "kuma.vi-tls.http.ignore_tls"}}')" = true ] ||
   fail "no ignore_tls on the .home.arpa monitor"
-docker network disconnect $NET vi-caddy-caddy-1
-docker network connect --alias tls.vi.home.arpa $NET vi-caddy-caddy-1
 up=""
 for _ in $(seq 48); do
   hb=$(docker run --rm --network $NET curlimages/curl:8.17.0 -fsS http://vi-kuma-uptime-kuma-1:3001/api/status-page/heartbeat/status 2>/dev/null || true)
@@ -122,6 +124,11 @@ for _ in $(seq 48); do
   if [ -n "$id" ] && [ "$(printf '%s' "$hb" | jq -r --arg id "$id" '.heartbeatList[$id][-1].status // empty' 2>/dev/null)" = 1 ]; then up=1; break; fi
   sleep 5
 done
-[ -n "$up" ] || { printf '%s\n' "$hb" | head -c 2000; fail "the .home.arpa monitor isn't up"; }
+if [ -z "$up" ]; then
+  echo "TLS probe: monitor id ${id:-none}; its last heartbeats:"
+  printf '%s' "$hb" | jq -c --arg id "${id:-}" '.heartbeatList[$id][-5:] // "none"' 2>/dev/null || printf '%s\n' "$hb" | head -c 2000
+  docker exec vi-kuma-uptime-kuma-1 getent hosts tls.vi.home.arpa || echo "tls.vi.home.arpa doesn't resolve in Kuma"
+  fail "the .home.arpa monitor isn't up"
+fi
 echo "ok   up: a monitor of a name on Caddy's own CA"
 echo PASS
