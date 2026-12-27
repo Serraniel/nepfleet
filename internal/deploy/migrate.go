@@ -4,9 +4,12 @@ package deploy
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -35,6 +38,59 @@ type Migration struct {
 	// wait, when longer than the apply's.
 	DeployTimeout time.Duration
 	Log           io.Writer
+	// From and To are the template versions, for the mark an interrupted
+	// migration leaves.
+	From, To string
+}
+
+// migrationMarkFile is in the stack's metadata while a migration runs. Left
+// behind, the apply was killed in the middle of one.
+var migrationMarkFile = filepath.Join(metaDir, "migration.json")
+
+// MigrationMark says a migration started and didn't finish.
+type MigrationMark struct {
+	From    string    `json:"from"`
+	To      string    `json:"to"`
+	Started time.Time `json:"started"`
+}
+
+// Interrupted is the mark of a migration of the stack in dir that started
+// and never finished (NepFleet was killed), or nil.
+func Interrupted(dir string) (*MigrationMark, error) {
+	raw, err := os.ReadFile(filepath.Join(dir, migrationMarkFile)) //nolint:gosec // the stack's own working directory
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	} else if err != nil {
+		return nil, err
+	}
+	var m MigrationMark
+	if err := json.Unmarshal(raw, &m); err != nil {
+		return nil, fmt.Errorf("%s: %w", migrationMarkFile, err)
+	}
+	return &m, nil
+}
+
+func (m *Migration) mark(dir string) error {
+	if m == nil {
+		return nil
+	}
+	raw, err := json.Marshal(MigrationMark{From: m.From, To: m.To, Started: time.Now().UTC()})
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Join(dir, metaDir), 0o700); err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(dir, migrationMarkFile), raw, 0o600)
+}
+
+// clearMark: the apply ended with the stack in one state or the other.
+func clearMark(dir string) error {
+	err := os.Remove(filepath.Join(dir, migrationMarkFile))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	return err
 }
 
 // healthWait is how long the new version may take to become healthy.

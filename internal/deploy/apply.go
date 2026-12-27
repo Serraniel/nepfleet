@@ -190,6 +190,11 @@ func Apply(ctx context.Context, r Runner, p *Plan, out *render.Output, o Options
 		}
 	}
 	if err == nil && o.Migration != nil {
+		// Left behind only if NepFleet is killed from here on: the next plan
+		// then says the data may be half migrated.
+		err = o.Migration.mark(p.Dir)
+	}
+	if err == nil && o.Migration != nil {
 		prog.next("migration steps before the update")
 		err = o.Migration.before(ctx, r, p.Stack)
 	}
@@ -206,6 +211,9 @@ func Apply(ctx context.Context, r Runner, p *Plan, out *render.Output, o Options
 		// The manifest first: if writing it fails, the snapshot is still there.
 		if err := writeManifest(p.Dir, out.Files, pins, o); err != nil {
 			return res, err
+		}
+		if err := clearMark(p.Dir); err != nil {
+			return res, fmt.Errorf("the migration finished, but its mark stays: %w", err)
 		}
 		g.discard(context.WithoutCancel(ctx))
 		return res, nil
@@ -263,6 +271,10 @@ func Apply(ctx context.Context, r Runner, p *Plan, out *render.Output, o Options
 		return res, fmt.Errorf("%w; the previous version did not come back up either: %w", err, rerr)
 	}
 	g.discard(ctx)
+	// Back on the previous version, with its data: nothing half done.
+	if cerr := clearMark(p.Dir); cerr != nil {
+		return res, fmt.Errorf("%w: %w; removing the migration's mark failed: %w", ErrRolledBack, err, cerr)
+	}
 	return res, fmt.Errorf("%w: %w", ErrRolledBack, err)
 }
 

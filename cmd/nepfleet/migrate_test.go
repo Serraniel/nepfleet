@@ -108,3 +108,32 @@ func TestPlanMigration(t *testing.T) {
 		t.Errorf("unknown start: %+v", pr.plan)
 	}
 }
+
+func TestPlanAfterInterruptedMigration(t *testing.T) {
+	m := template.Migration{From: ">=1.0.0 <2.0.0", To: "2.0.0", Steps: []template.Step{{Deploy: true}}}
+	pr := migratePrepared(t, "1.0.0", "2.0.0", m)
+	mark := `{"from":"1.0.0","to":"2.0.0","started":"2026-12-27T03:00:00Z"}`
+	if err := os.WriteFile(filepath.Join(pr.plan.Dir, ".nepfleet", "migration.json"), []byte(mark), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// No changes: the killed apply had written the new files already, but
+	// the migration is due again.
+	(&env{}).planMigration(pr)
+	// Its own warning, besides the migration's.
+	if len(pr.plan.Destructive) != 2 || !strings.Contains(pr.plan.Destructive[0], "never finished") || !strings.Contains(pr.plan.Destructive[0], "1.0.0 to 2.0.0") {
+		t.Errorf("%q", pr.plan.Destructive)
+	}
+	if needsPerson(pr.plan) == "" {
+		t.Error("reconcile would apply it by itself")
+	}
+
+	// Without changes nothing applies, so nothing to confirm.
+	pr = migratePrepared(t, "1.0.0", "1.0.0")
+	if err := os.WriteFile(filepath.Join(pr.plan.Dir, ".nepfleet", "migration.json"), []byte(mark), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	(&env{}).planMigration(pr)
+	if len(pr.plan.Destructive) != 0 {
+		t.Errorf("%q", pr.plan.Destructive)
+	}
+}

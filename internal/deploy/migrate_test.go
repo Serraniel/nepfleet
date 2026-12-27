@@ -228,6 +228,47 @@ func TestMigrationInDocker(t *testing.T) {
 			if err != nil || man.TemplateVersion != tc.manifestVersion {
 				t.Errorf("manifest: %+v %v", man, err)
 			}
+			// Finished either way: no mark of a migration that never ended.
+			if m, err := Interrupted(dir); m != nil || err != nil {
+				t.Errorf("mark left: %+v %v", m, err)
+			}
 		})
+	}
+}
+
+func TestMigrationMark(t *testing.T) {
+	dir := t.TempDir()
+	if m, err := Interrupted(dir); m != nil || err != nil {
+		t.Fatalf("fresh dir: %+v %v", m, err)
+	}
+	var nilM *Migration
+	if err := nilM.mark(dir); err != nil {
+		t.Fatal(err)
+	}
+	if m, _ := Interrupted(dir); m != nil {
+		t.Fatal("no migration, yet a mark")
+	}
+	mg := &Migration{From: "1.0.0", To: "2.0.0"}
+	if err := mg.mark(dir); err != nil {
+		t.Fatal(err)
+	}
+	m, err := Interrupted(dir)
+	if err != nil || m == nil || m.From != "1.0.0" || m.To != "2.0.0" || m.Started.IsZero() {
+		t.Fatalf("%+v %v", m, err)
+	}
+	if err := clearMark(dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := clearMark(dir); err != nil {
+		t.Fatalf("twice: %v", err)
+	}
+	if m, _ := Interrupted(dir); m != nil {
+		t.Fatal("still marked")
+	}
+	if err := os.WriteFile(filepath.Join(dir, migrationMarkFile), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Interrupted(dir); err == nil {
+		t.Fatal("a broken mark reads as none")
 	}
 }

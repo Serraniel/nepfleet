@@ -15,6 +15,15 @@ import (
 // why it can't move. An error stays in the plan: looking must still work.
 func (e *env) planMigration(pr *prepared) {
 	p := pr.plan
+	// Killed in a migration, the last apply's record stays the old one, so
+	// the plan isn't empty (its files may already be the new ones, but the
+	// migration is due again): the next apply needs a person. First, as it
+	// matters most.
+	defer func() {
+		if w := interruptedWarning(p.Dir); w != "" && !p.Empty() {
+			p.Destructive = append([]string{w}, p.Destructive...)
+		}
+	}()
 	if pr.tpl == nil {
 		return
 	}
@@ -94,7 +103,27 @@ func (pr *prepared) migration(log io.Writer) *deploy.Migration {
 	if pr.migrationSteps == nil {
 		return nil
 	}
-	return deploy.NewMigration(*pr.migrationSteps, log)
+	m := deploy.NewMigration(*pr.migrationSteps, log)
+	if pm := pr.plan.Migration; pm != nil {
+		m.From, m.To = pm.From, pm.To
+	}
+	return m
+}
+
+// interruptedWarning: a migration of this stack started and never finished,
+// as NepFleet was killed. Running it again on data it may have changed
+// halfway can break it, so the plan says so and has to be confirmed.
+func interruptedWarning(dir string) string {
+	m, err := deploy.Interrupted(dir)
+	switch {
+	case err != nil:
+		return fmt.Sprintf("can't tell whether an earlier migration of this stack was interrupted: %v", err)
+	case m == nil:
+		return ""
+	}
+	return fmt.Sprintf("a migration from template version %s to %s started at %s and never finished (NepFleet was stopped during it): the data may be half migrated. "+
+		"Look at the stack before going on. The copies of its volumes taken before it may still be there: docker volume ls --filter label=neptide.snapshot.time",
+		m.From, m.To, m.Started.Local().Format("2006-01-02 15:04"))
 }
 
 func printMigration(w io.Writer, p *deploy.Plan) {
