@@ -194,8 +194,14 @@ func Apply(ctx context.Context, r Runner, p *Plan, out *render.Output, o Options
 		err = o.Migration.before(ctx, r, p.Stack)
 	}
 	if err == nil {
-		prog.next("pull, start and wait until healthy")
-		err = up(ctx, r, p.Stack, p.Mode, p.Dir, pins, o.Migration.healthWait(o.WaitTimeout), out)
+		const upText = "pull, start and wait until healthy"
+		prog.next(upText)
+		// Pulls can take minutes: each one says which image, of how many.
+		order := slices.Sorted(maps.Keys(pins)) // as up goes through them
+		upCtx := withPullReport(ctx, func(img string) {
+			prog.again(fmt.Sprintf("%s: pulling %s (image %d of %d)", upText, img, slices.Index(order, img)+1, len(order)))
+		})
+		err = up(upCtx, r, p.Stack, p.Mode, p.Dir, pins, o.Migration.healthWait(o.WaitTimeout), out)
 	}
 	if err == nil && o.Migration != nil {
 		prog.next("migration steps after the update")
@@ -408,6 +414,9 @@ func pinLocal(ctx context.Context, r Runner, img, digest string) error {
 	byDigest := ref.Name() + "@" + digest
 	want, err := r.Run(ctx, "", "image", "inspect", "--format", "{{.Id}}", byDigest)
 	if err != nil {
+		if f, ok := ctx.Value(pullKey{}).(func(string)); ok {
+			f(img)
+		}
 		if err := pullImage(ctx, r, byDigest); err != nil {
 			return err
 		}
@@ -446,8 +455,8 @@ func swarmConfig(cfg []byte, stack string, pins map[string]string) ([]byte, []st
 // whose secrets are the previous version's unless the apply changed them.
 func up(ctx context.Context, r Runner, stack, mode, dir string, pins map[string]string, wait time.Duration, out *render.Output) error {
 	if mode != "swarm" {
-		for img, d := range pins {
-			if err := pinLocal(ctx, r, img, d); err != nil {
+		for _, img := range slices.Sorted(maps.Keys(pins)) {
+			if err := pinLocal(ctx, r, img, pins[img]); err != nil {
 				return fmt.Errorf("pin %s: %w", img, err)
 			}
 		}
@@ -519,6 +528,21 @@ func (g *progress) next(text string) {
 	}
 	g.step++
 	g.report(g.step, g.steps, text)
+}
+
+// again says more about the phase that runs, as the same step.
+func (g *progress) again(text string) {
+	if g.report == nil || g.step == 0 {
+		return
+	}
+	g.report(g.step, g.steps, text)
+}
+
+type pullKey struct{}
+
+// withPullReport has pinLocal call f with each image it has to pull.
+func withPullReport(ctx context.Context, f func(img string)) context.Context {
+	return context.WithValue(ctx, pullKey{}, f)
 }
 
 func ensureNetwork(ctx context.Context, r Runner, name string, swarm, internal bool, ipv6 func(context.Context) bool) error {

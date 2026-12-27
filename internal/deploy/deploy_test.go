@@ -441,6 +441,35 @@ func TestKeptFiles(t *testing.T) {
 	}
 }
 
+// missingRunner has no image locally until it is pulled.
+type missingRunner struct{ pulled map[string]bool }
+
+func (f *missingRunner) Run(_ context.Context, _ string, args ...string) ([]byte, error) {
+	switch {
+	case len(args) > 1 && args[0] == "pull":
+		f.pulled[args[len(args)-1]] = true
+	case len(args) > 4 && args[0] == "image" && args[1] == "inspect" && strings.Contains(args[4], "@") && !f.pulled[args[4]]:
+		return nil, errors.New("no such image")
+	}
+	return []byte("sha256:id"), nil
+}
+
+// Each image up has to pull is reported, in the order up pulls them.
+func TestUpReportsPulls(t *testing.T) {
+	var got []string
+	ctx := withPullReport(context.Background(), func(img string) { got = append(got, img) })
+	pins := map[string]string{"redis:8": "sha256:b", "nginx:1": "sha256:a"}
+	_ = up(ctx, &missingRunner{pulled: map[string]bool{}}, "app", "compose", t.TempDir(), pins, 0, output("services: {}\n", ""))
+	if !slices.Equal(got, []string{"nginx:1", "redis:8"}) {
+		t.Errorf("pulls reported: %q", got)
+	}
+	got = nil
+	_ = up(ctx, &fakeRunner{}, "app", "compose", t.TempDir(), pins, 0, output("services: {}\n", ""))
+	if len(got) != 0 {
+		t.Errorf("images already here were reported: %q", got)
+	}
+}
+
 func TestApplyProgress(t *testing.T) {
 	dir := t.TempDir()
 	r := &fakeRunner{}
