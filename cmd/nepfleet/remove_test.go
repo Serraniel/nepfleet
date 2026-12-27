@@ -20,6 +20,7 @@ import (
 	"github.com/Serraniel/nepfleet/internal/auth"
 	"github.com/Serraniel/nepfleet/internal/deploy"
 	"github.com/Serraniel/nepfleet/internal/dnsrec"
+	"github.com/Serraniel/nepfleet/internal/fleet"
 )
 
 // fakeDNS is a zone's records in memory, by "name type".
@@ -140,7 +141,83 @@ spec:
 		return rt.dns, nil
 	}
 	monitorWait = 0
+	// Caddy has dropped the removed stack's sites.
+	setForTest(t, &caddySites, func(context.Context, *fleet.Stack) (map[string]bool, error) { return map[string]bool{}, nil })
+	setForTest(t, &caddyWait, 0)
+	setForTest(t, &caddyEvery, time.Millisecond)
 	return rt
+}
+
+// setForTest sets *p to v until the test ends.
+func setForTest[T any](t *testing.T, p *T, v T) {
+	old := *p
+	*p = v
+	t.Cleanup(func() { *p = old })
+}
+
+// A name Caddy still serves after the stack is gone comes from elsewhere
+// (a hand-written site): its record stays, and the report says why.
+func TestRemoveKeepsDNSCaddyStillServes(t *testing.T) {
+	rt := newRemoveTest(t)
+	asked := 0
+	setForTest(t, &caddySites, func(context.Context, *fleet.Stack) (map[string]bool, error) {
+		asked++
+		return map[string]bool{"web.example.test": true}, nil
+	})
+	setForTest(t, &caddyWait, 20*time.Millisecond)
+	var log bytes.Buffer
+	rep, err := runRemoval(context.Background(), rt.c, "web", removeOptions{backup: true}, &log)
+	if err != nil {
+		t.Fatalf("%v\n%s", err, log.String())
+	}
+	if len(rt.dns.deleted) != 0 || rt.dns.sets["web.example.test A"] == nil {
+		t.Errorf("deleted %v", rt.dns.deleted)
+	}
+	if asked < 2 {
+		t.Errorf("Caddy asked %d times: it must be given time to drop the site", asked)
+	}
+	if kept := strings.Join(rep.Kept, "\n"); !strings.Contains(kept, "DNS web.example.test: Caddy still serves it") {
+		t.Errorf("kept:\n%s", kept)
+	}
+}
+
+// Caddy drops the site a moment after the containers go: the removal
+// waits for that, then deletes the record.
+func TestRemoveWaitsForCaddyToDropTheSite(t *testing.T) {
+	rt := newRemoveTest(t)
+	asked := 0
+	setForTest(t, &caddySites, func(context.Context, *fleet.Stack) (map[string]bool, error) {
+		asked++
+		return map[string]bool{"web.example.test": asked < 3}, nil
+	})
+	setForTest(t, &caddyWait, time.Minute)
+	var log bytes.Buffer
+	if _, err := runRemoval(context.Background(), rt.c, "web", removeOptions{backup: true}, &log); err != nil {
+		t.Fatalf("%v\n%s", err, log.String())
+	}
+	if !slices.Equal(rt.dns.deleted, []string{"web.example.test A"}) || asked != 3 {
+		t.Errorf("deleted %v after asking Caddy %d times", rt.dns.deleted, asked)
+	}
+}
+
+// If Caddy can't be asked, the records go as before the check, and the
+// report says the check was skipped.
+func TestRemoveDNSWhenCaddyCantBeAsked(t *testing.T) {
+	rt := newRemoveTest(t)
+	setForTest(t, &caddySites, func(context.Context, *fleet.Stack) (map[string]bool, error) {
+		return nil, errors.New("no running container")
+	})
+	var log bytes.Buffer
+	rep, err := runRemoval(context.Background(), rt.c, "web", removeOptions{backup: true}, &log)
+	if err != nil {
+		t.Fatalf("%v\n%s", err, log.String())
+	}
+	if !slices.Equal(rt.dns.deleted, []string{"web.example.test A"}) {
+		t.Errorf("deleted %v", rt.dns.deleted)
+	}
+	if kept := strings.Join(rep.Kept, "\n"); !strings.Contains(kept, "couldn't be asked which sites it still serves") {
+		t.Errorf("kept:\n%s", kept)
+	}
 }
 
 func (rt *removeTest) ran(cmd string) bool { return slices.Contains(rt.docker, cmd) }
