@@ -12,7 +12,7 @@ A test host (a cheap VPS or a spare machine, never one in use) with NepFleet ins
 test/soak/soak.sh ./soak-reports 24h 15m
 ```
 
-It runs `nepfleet verify --json` every 15 minutes, keeps each report, and writes `summary.txt`. It exits 1 if any report found a difference.
+It runs `nepfleet verify --json` every 15 minutes, keeps each report, and writes `summary.txt`. Each report there is `clean`, `DIFFERS` (a stack runs otherwise than the repository says: drift), `UNCHECKED` (no difference found, but some stacks couldn't be compared, for example because a template fetch timed out) or `FAILED` (verify gave no report). Telling them apart needs `jq`; without it, every unclean report counts as `DIFFERS`. It exits 1 if any report found a difference, and 2 if none did but some were incomplete.
 
 During the run, do each of these once, and note the time:
 
