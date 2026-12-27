@@ -105,12 +105,22 @@ func (s SSH) Args(t Target) []string {
 	return append(args, "--", t.Host, "sh", "-s")
 }
 
+// runArgs is Args, logging in afresh when the context asks for it.
+func (s SSH) runArgs(ctx context.Context, t Target) []string {
+	args := s.Args(t)
+	if newLogin(ctx) {
+		// ssh takes an option's first value: these win over ControlMaster=auto.
+		args = append([]string{"-o", "ControlMaster=no", "-o", "ControlPath=none"}, args...)
+	}
+	return args
+}
+
 // maxOutput bounds what is read from a remote machine.
 const maxOutput = 64 << 10
 
 // Run sends the script on stdin and returns its output.
 func (s SSH) Run(ctx context.Context, t Target, script string) ([]byte, error) {
-	cmd := exec.CommandContext(ctx, "ssh", s.Args(t)...) //nolint:gosec // names checked in ParseTarget, after "--"
+	cmd := exec.CommandContext(ctx, "ssh", s.runArgs(ctx, t)...) //nolint:gosec // names checked in ParseTarget, after "--"
 	cmd.Stdin = strings.NewReader(script)
 	var stderr bytes.Buffer
 	stdout, err := cmd.StdoutPipe()
