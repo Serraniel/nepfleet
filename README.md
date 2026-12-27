@@ -6,11 +6,13 @@ Manage Linux servers and Docker deployments from one git repository.
 
 - **Git is the source of truth.** Every stack, volume definition, tunnel and host setting lives in a *fleet repository*. Every change is a commit, so you can roll back a single stack or move the whole fleet to a new backend.
 - **File-first.** You can do everything by editing files and running `nepfleet apply`. The [web UI](https://github.com/Serraniel/nepfleet-ui) is optional and can connect to several backends at once.
-- **Compose and Swarm.** NepFleet runs on single hosts with Compose and on clusters with Docker Swarm. Swarm clusters get rolling updates, ingress and shared storage.
-- **Batteries included, not reinvented.** NepFleet sets up proven tools for you: Caddy for TLS, Dozzle for logs, Uptime Kuma for uptime, frp and WireGuard for tunnels, and SOPS for secrets.
+- **Compose and Swarm.** NepFleet runs on single hosts with Compose and on clusters with Docker Swarm. Swarm stacks get rolling updates that roll back by themselves, and data on network shares or pinned to its node ([details](docs/swarm.md)).
+- **Batteries included, not reinvented.** NepFleet sets up proven tools for you: Caddy for TLS, Dozzle for logs, Uptime Kuma for uptime, frp for tunnels, and SOPS for secrets.
 - **Safe by default.** Every change shows a plan before it is applied. Updates roll back on failed health checks. The API is off until you enable it.
 
-> **Status: early development.** Single-host Compose stacks work end to end: template rendering, SOPS secrets, plan, health-gated apply with automatic rollback, history and git rollback. Swarm, multi-host, the API and host updates are planned in [milestones](https://github.com/Serraniel/nepfleet/milestones).
+> **Status: early development.**
+> - **Works:** Compose stacks end to end (templates, SOPS secrets, plan, health-gated apply with automatic rollback, history, rollback to a commit or the last known-good state) and Swarm stacks. Also the HTTP API with the [web and desktop app](https://github.com/Serraniel/nepfleet-ui), several hosts sharing one fleet repository (each host's NepFleet applies its own stacks), notifications, image updates, and checking, updating and rebooting machines from the app.
+> - **Planned:** one server managing other hosts through agents, WireGuard links between backends, replicated Swarm storage, Swarm ingress across nodes, and unattended host updates. See the [roadmap](docs/roadmap.md).
 
 ## Quick start
 

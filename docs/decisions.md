@@ -27,7 +27,7 @@ NepFleet uses neptide's packages. In GitOps mode it commits the new digest to th
 Policy per stack: `off | notify | auto`, limited by each image's `track` (patch, minor or major). Updates beyond `track` only notify.
 
 ## D7 Tunnels and linking
-WireGuard (kernel) connects hosts and backends: it is fast, audited and simple. frp exposes individual services through a public host. Its configuration lives in `tunnels/` in the fleet repository and frp runs over the WireGuard link, so its traffic is always encrypted. We do not depend on Tailscale or Headscale, but either can replace the WireGuard links.
+WireGuard (kernel) connects hosts and backends: it is fast, audited and simple. frp exposes individual services through a public host. Its configuration lives in `tunnels/` in the fleet repository and frp runs over the WireGuard link, so its traffic is always encrypted. We do not depend on Tailscale or Headscale, but either can replace the WireGuard links. Status: frp is built (`nepfleet enable tunnel` and `tunnel-server`); the WireGuard links and `tunnels/` are not yet.
 
 ## D8 Foreign CPU architectures
 Before deploying, NepFleet reads the image manifest. If the host's architecture is missing, it either installs `tonistiigi/binfmt` (QEMU user emulation, opt-in) or, on Swarm, adds a `node.platform.arch` placement constraint.

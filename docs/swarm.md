@@ -7,7 +7,7 @@ There is no single tool that covers every case, so NepFleet supports three volum
 | Class | Use for | Implementation |
 |---|---|---|
 | **external** | Media, documents, backups | CIFS, NFS or SFTP shares (for example a Hetzner Storage Box) through Docker's built-in `local` driver with `type=cifs` or `nfs`. No plugin is needed. |
-| **replicated** | Files that must survive a node being offline | [SeaweedFS](https://github.com/seaweedfs/seaweedfs), with a filer on each storage node and a replication factor of 2. Nodes may have different disks or no storage at all. |
+| **replicated** (planned) | Files that must survive a node being offline | [SeaweedFS](https://github.com/seaweedfs/seaweedfs), with a filer on each storage node and a replication factor of 2. Nodes may have different disks or no storage at all. |
 | **pinned** | Databases | Kept on local disk and pinned to a node with a label, with continuous restic backups. Networked file systems corrupt databases. For real HA, use the database's own replication. |
 
 
@@ -21,11 +21,13 @@ Not chosen: GlusterFS (development has stalled), Ceph (too heavy for 2–5 nodes
 
 > Research issue: validate SeaweedFS failover behaviour with 2 and 3 nodes before making it the default.
 
-## Ingress without a bottleneck
+## Ingress without a bottleneck (planned)
+
+Not built yet: today Caddy runs where the caddy stack's own placement puts it.
 
 The problem is that pointing every DNS name at the manager funnels all traffic through a small node.
 
-NepFleet's approach:
+The plan:
 
 1. Nodes labelled `nepfleet.ingress=true` run Caddy in **global mode** with **host-mode ports**. This bypasses the routing mesh and preserves client IPs. Managers do not get this label by default.
 2. Caddy reaches services over an overlay network. Certificates are stored in the replicated volume class, so every ingress node can serve every name.
@@ -40,4 +42,4 @@ NepFleet's approach:
   - `order: start-first`: the new task starts before the old one stops, so the update has no gap.
   - Swarm's own `parallelism: 1` applies.
 - **Exception, stop-first:** services with volumes or bind mounts, host-mode ports, or `mode: global` stay on `order: stop-first`. Two tasks must not write the same data, such as a database, or bind the same host port. `rollback_config` uses the same order.
-- Node maintenance follows these steps: drain → remove the node's DNS record → do the work → wait until the node is ready → reactivate → wait for its services to become healthy → move to the next node. Managers go one at a time and only while quorum holds.
+- **Node maintenance (planned, [#54](https://github.com/Serraniel/nepfleet/issues/54)):** drain → remove the node's DNS record → do the work → wait until the node is ready → reactivate → wait for its services to become healthy → move to the next node. Managers go one at a time and only while quorum holds.
