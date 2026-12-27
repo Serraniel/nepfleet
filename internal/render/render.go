@@ -205,7 +205,7 @@ func Render(in Input) (*Output, error) {
 	if compose, err = enforceEgress(compose, in, env); err != nil {
 		return nil, fmt.Errorf("compose file: %w", err)
 	}
-	if compose, err = WithKumaTag(compose, in.HostName, in.Stack.Metadata.Name); err != nil {
+	if compose, err = WithKumaTag(compose, in.HostName, in.Stack.Metadata.Name, env); err != nil {
 		return nil, fmt.Errorf("compose file: %w", err)
 	}
 	if compose, err = WithKumaInternalCA(compose, env); err != nil {
