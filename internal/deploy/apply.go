@@ -191,6 +191,11 @@ func Apply(ctx context.Context, r Runner, p *Plan, out *render.Output, o Options
 		}
 	}
 	if err == nil && o.Migration != nil {
+		// Left behind only if NepFleet is killed from here on: the next plan
+		// then says the data may be half migrated.
+		err = o.Migration.mark(p.Dir)
+	}
+	if err == nil && o.Migration != nil {
 		prog.next("migration steps before the update")
 		err = o.Migration.before(ctx, r, p.Stack)
 	}
@@ -215,6 +220,9 @@ func Apply(ctx context.Context, r Runner, p *Plan, out *render.Output, o Options
 			return res, err
 		}
 		g.discard(context.WithoutCancel(ctx))
+		// The manifest records the new version now, so a mark that can't be
+		// removed is one the next plan sees through: no failed apply for it.
+		_ = clearMark(p.Dir)
 		return res, nil
 	}
 	res.LockChanged = false // the new pins did not run successfully; never ask to commit them
@@ -256,6 +264,11 @@ func Apply(ctx context.Context, r Runner, p *Plan, out *render.Output, o Options
 		if rerr := g.restore(ctx); rerr != nil {
 			return res, fmt.Errorf("%w; restoring the data snapshot failed, so the stack stays stopped rather than run the previous version on changed data: %w", err, rerr)
 		}
+		// The data is as before the migration, whatever happens next: no
+		// longer half migrated. (Not for a stack that took no snapshot.)
+		if g.holdsData() {
+			_ = clearMark(p.Dir)
+		}
 	}
 	// The failed attempt may have moved local tags: put back what they were,
 	// then re-pin the previous digests on top.
@@ -270,6 +283,9 @@ func Apply(ctx context.Context, r Runner, p *Plan, out *render.Output, o Options
 		return res, fmt.Errorf("%w; the previous version did not come back up either: %w", err, rerr)
 	}
 	g.discard(ctx)
+	// Back on the previous version, which copes with the data as it is
+	// (restored, or rollback: revert): nothing half done.
+	_ = clearMark(p.Dir)
 	return res, fmt.Errorf("%w: %w", ErrRolledBack, err)
 }
 
