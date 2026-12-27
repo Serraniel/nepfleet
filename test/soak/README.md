@@ -4,7 +4,7 @@ CI proves that a change works for a few minutes on a fresh runner. This proves t
 
 ## Setup
 
-A test host (a cheap VPS or a spare machine, never one in use) with NepFleet installed and a fleet repository of at least five templates, including the system stacks `caddy`, `homepage` and `uptime-kuma`. Apply it, then wait until `nepfleet verify` is clean.
+A test host (a cheap VPS or a spare machine, never one in use) with NepFleet installed and a fleet repository of at least five templates, including the system stacks `caddy`, `homepage` and `uptime-kuma`. Their domains have to resolve from inside the containers, and their certificates have to be ones Kuma trusts: `verify` reports monitors that stay down, so a test domain only `/etc/hosts` on your desktop knows makes every report unclean. Apply it, then wait until `nepfleet verify` is clean.
 
 ## Run
 
