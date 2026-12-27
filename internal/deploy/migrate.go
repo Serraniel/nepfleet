@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Serraniel/nepfleet/internal/atomicfile"
 	"github.com/Serraniel/nepfleet/internal/template"
 )
 
@@ -81,7 +82,9 @@ func (m *Migration) mark(dir string) error {
 	if err := os.MkdirAll(filepath.Join(dir, metaDir), 0o700); err != nil {
 		return err
 	}
-	return os.WriteFile(filepath.Join(dir, migrationMarkFile), raw, 0o600)
+	// Whole or not at all: a torn mark on a full disk would read as no
+	// migration underway, and the warning it exists for wouldn't come.
+	return atomicfile.WriteFile(filepath.Join(dir, migrationMarkFile), raw, 0o600)
 }
 
 // clearMark: the apply ended with the stack in one state or the other.
