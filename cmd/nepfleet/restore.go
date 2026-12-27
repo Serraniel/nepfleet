@@ -23,6 +23,7 @@ import (
 
 	"github.com/Serraniel/neptide/pkg/snapshot"
 
+	"github.com/Serraniel/nepfleet/internal/api"
 	"github.com/Serraniel/nepfleet/internal/fleet"
 )
 
@@ -42,12 +43,16 @@ func cmdRestore(args []string, stdout, stderr io.Writer) error {
 	identity := fs.String("identity", "", "age identity file (default: the key sops uses)")
 	only := fs.String("volume", "", "restore only this volume (comma separated volume keys, e.g. db,data)")
 	yes := fs.Bool("yes", false, "do not ask for confirmation")
+	list := fs.Bool("list", false, "list the stack's backup archives, newest first, and its volumes")
 	pos, err := parseInterspersed(fs, args)
 	if err != nil {
 		return err
 	}
-	if len(pos) != 1 || *archive == "" {
-		return errors.New("usage: nepfleet restore <stack> --archive FILE [--volume KEY,…] [--yes]")
+	if len(pos) != 1 || (*archive == "") == !*list {
+		return errors.New("usage: nepfleet restore <stack> --archive FILE|NAME [--volume KEY,…] [--yes], or nepfleet restore <stack> --list")
+	}
+	if *list {
+		return listBackups(context.Background(), c, pos[0], stdout)
 	}
 	e, err := c.open()
 	if err != nil {
@@ -59,6 +64,15 @@ func cmdRestore(args []string, stdout, stderr io.Writer) error {
 	}
 	key := cmp.Or(*identity, ageKeyFile())
 	open := func() (io.ReadCloser, error) { return decrypt(*archive, key, stderr) }
+	// A name from --list, not a file here: from the stack's backup folder.
+	if _, statErr := os.Stat(*archive); errors.Is(statErr, os.ErrNotExist) && archiveName.MatchString(*archive) {
+		dir, err := archiveFolder(e, s)
+		if err != nil {
+			return err
+		}
+		name := *archive
+		open = func() (io.ReadCloser, error) { return openArchive(dir, name, key) }
+	}
 	var vols []string
 	if *only != "" {
 		vols = strings.Split(*only, ",")
@@ -73,6 +87,35 @@ func cmdRestore(args []string, stdout, stderr io.Writer) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	return restoreVolumes(ctx, e, s, *archive, open, vols, confirm, stdout)
+}
+
+// listBackups prints what nepfleet restore can put back for a stack: the
+// archives in its backup folder, newest first, and its volumes.
+func listBackups(ctx context.Context, c common, stack string, stdout io.Writer) error {
+	b, err := backupsAPI(ctx, c, stack)
+	var invalid api.InvalidError
+	switch {
+	case errors.Is(err, api.ErrNotFound):
+		return fmt.Errorf("no stack %s", stack)
+	case errors.As(err, &invalid):
+		return errors.New(invalid.Reason) // without the API's wording around it
+	case err != nil:
+		return err
+	}
+	fmt.Fprintf(stdout, "Backups of %s in %s:\n", stack, b.Folder)
+	if len(b.Archives) == 0 {
+		fmt.Fprintln(stdout, "  none yet")
+	}
+	for _, a := range b.Archives {
+		fmt.Fprintf(stdout, "  %s\n", a)
+	}
+	if len(b.Volumes) > 0 {
+		fmt.Fprintf(stdout, "Volumes: %s\n", strings.Join(b.Volumes, ", "))
+	}
+	if len(b.Archives) > 0 {
+		fmt.Fprintf(stdout, "Restore one with: nepfleet restore %s --archive %s\n", stack, b.Archives[0])
+	}
+	return nil
 }
 
 // restoreVolumes puts a stack's volumes (all in the archive, or the keys in

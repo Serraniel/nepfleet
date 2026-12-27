@@ -84,6 +84,7 @@ Usage:
   nepfleet history <stack>              versions of a stack in the fleet repository
   nepfleet task list|run <stack> [task] a stack's scheduled tasks (spec.tasks): their last runs, or run one now
   nepfleet restore <stack> --archive F  put a stack's volumes back from a volume-backup archive
+  nepfleet restore <stack> --list       the stack's backup archives, newest first
   nepfleet rollback <stack> [commit]    restore an earlier version, commit and apply (also brings back a removed stack)
   nepfleet rollback --last-good <stack> [--all]   go back to the newest version that ran stably
   nepfleet remove <stack>               remove a stack: backup, containers, directory (one commit), DNS records, tokens; data on request (shows a plan first)

@@ -6,10 +6,21 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"io"
 	"maps"
 	"slices"
+	"strings"
 	"testing"
 )
+
+// restore takes either --list or --archive, never both or neither.
+func TestRestoreArgs(t *testing.T) {
+	for _, args := range [][]string{{"web"}, {"web", "--list", "--archive", "x"}, {"--list"}} {
+		if err := cmdRestore(args, io.Discard, io.Discard); err == nil || !strings.Contains(err.Error(), "usage:") {
+			t.Errorf("%q: %v", args, err)
+		}
+	}
+}
 
 func TestArchiveVolumes(t *testing.T) {
 	var buf bytes.Buffer
