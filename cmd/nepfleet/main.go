@@ -343,6 +343,7 @@ func serve(args []string, stderr io.Writer) error {
 	oidcClient := fs.String("oidc-client-id", "", "this server's client ID at the provider")
 	oidcRedirect := fs.String("oidc-redirect-url", "", "this server's public /api/v1/auth/oidc/callback URL")
 	oidcAllow := fs.String("oidc-allow", "", "comma separated: who may sign in, as verified emails, sub:<subject> or group:<name>; someone new starts with the read role (nepfleet user role)")
+	oidcRoles := fs.String("oidc-roles", "", "comma separated: roles from the provider at each sign-in, as <who>=<role> with who as in --oidc-allow (group:ops=apply,group:admins=admin); the highest that fits wins")
 	mcpOn := fs.Bool("mcp", envBool("NEPFLEET_MCP"), "serve MCP at /api/v1/mcp, so AI agents can work with the fleet as far as their API token allows (or NEPFLEET_MCP=true)")
 	allowExec := fs.Bool("allow-exec", envBool("NEPFLEET_ALLOW_EXEC"), "let edit tokens and people run commands in stacks' containers, over the API and MCP (or NEPFLEET_ALLOW_EXEC=true)")
 	if err := fs.Parse(args); err != nil {
@@ -360,7 +361,7 @@ func serve(args []string, stderr io.Writer) error {
 	var oidcConfig *api.OIDC
 	if *oidcIssuer != "" {
 		oidcConfig = &api.OIDC{Issuer: *oidcIssuer, ClientID: *oidcClient, ClientSecret: os.Getenv("NEPFLEET_OIDC_CLIENT_SECRET"),
-			RedirectURL: *oidcRedirect, Allow: splitCSV(*oidcAllow)}
+			RedirectURL: *oidcRedirect, Allow: splitCSV(*oidcAllow), Roles: splitCSV(*oidcRoles)}
 		// Not for child processes: stacks are rendered and run from here.
 		_ = os.Unsetenv("NEPFLEET_OIDC_CLIENT_SECRET")
 		if err := oidcConfig.CheckOIDC(); err != nil {
