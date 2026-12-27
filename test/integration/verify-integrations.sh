@@ -1,11 +1,17 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # nepfleet verify asks the real Caddy, Homepage and Uptime Kuma templates
-# whether they acted on a stack's labels. Takes ports 80 and 443, and they read
-# the labels of every container here: for CI, not for a machine in use.
+# whether they acted on a stack's labels. They read the labels of every
+# container here: for CI, not for a machine in use.
 # Usage: verify-integrations.sh <nepfleet-binary> <templates-checkout>   (needs sops and age-keygen)
 set -euo pipefail
-NF=$(realpath "$1"); TPL=$(realpath "$2"); T=$(mktemp -d); NET=nepfleet_verify_int
+NF=$(realpath "$1"); T=$(mktemp -d); NET=nepfleet_verify_int
+# A copy of the templates, with Caddy's ports on loopback only: everything
+# here reaches Caddy from other containers, and some CI runners have a proxy
+# of their own on 127.0.0.2:443, which a bind to 0.0.0.0:443 collides with.
+cp -r "$(realpath "$2")" "$T/tpl"; TPL=$T/tpl
+sed -i 's#- "80:80"#- "127.0.0.1:18080:80"#; s#- "443:443/udp"#- "127.0.0.1:18443:443/udp"#; s#- "443:443"#- "127.0.0.1:18443:443"#' "$TPL/system/caddy/compose.yaml"
+grep -q '127.0.0.1:18443:443"' "$TPL/system/caddy/compose.yaml" || { echo "FAIL: Caddy's ports weren't moved"; exit 1; }
 fail() { echo "FAIL: $*"; exit 1; }
 cleanup() {
   for p in vi-probe vi-kuma vi-homepage vi-caddy; do docker compose -p $p down -v >/dev/null 2>&1 || true; done
