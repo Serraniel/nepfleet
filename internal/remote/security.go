@@ -166,7 +166,11 @@ func parseSecurityFor(out []byte, managed []string) []Finding {
 	default:
 		add("firewall", LevelOK, strings.Join(active, ", ")+" runs")
 		if first("docker") == "1" {
-			add("firewall-docker", LevelWarn, "Docker's published ports bypass "+strings.Join(active, ", ")+"'s usual rules: filter them in the DOCKER-USER chain")
+			if strings.HasPrefix(first("fw_backend"), "nftables") {
+				add("firewall-docker", LevelWarn, "Docker's published ports bypass "+strings.Join(active, ", ")+"'s usual rules, and with Docker's nftables backend there is no DOCKER-USER chain: filter them in an nftables table of your own that runs before Docker's")
+			} else {
+				add("firewall-docker", LevelWarn, "Docker's published ports bypass "+strings.Join(active, ", ")+"'s usual rules: filter them in the DOCKER-USER chain")
+			}
 		}
 	}
 
@@ -246,6 +250,7 @@ func parseSecurityFor(out []byte, managed []string) []Finding {
 	default:
 		add("ban", LevelWarn, "nothing bans repeated failed logins: consider the fail2ban template")
 	}
+	parseHardening(vals, first, add)
 	return f
 }
 
@@ -325,6 +330,107 @@ if has docker && docker version >/dev/null 2>&1; then
   for c in fail2ban crowdsec; do
     docker ps --format '{{.Image}}' 2>/dev/null | grep -q "$c" && kv ban "$c (container)"
   done
+  kv log_driver "$(docker info --format '{{.LoggingDriver}}' 2>/dev/null)"
+  kv fw_backend "$(docker info --format '{{if .FirewallBackend}}{{.FirewallBackend.Driver}}{{end}}' 2>/dev/null)"
+  if [ -r /etc/docker/daemon.json ]; then
+    kv daemon_json 1
+    grep -q '"max-size"' /etc/docker/daemon.json && kv log_max_size 1
+  fi
+fi
+
+if has timedatectl; then
+  kv timesync "$(timedatectl show -p NTPSynchronized --value 2>/dev/null)"
+fi
+
+for s in kernel/kptr_restrict kernel/dmesg_restrict kernel/unprivileged_bpf_disabled kernel/yama/ptrace_scope \
+  net/ipv4/conf/all/accept_redirects net/ipv4/conf/all/send_redirects net/ipv6/conf/all/accept_redirects \
+  net/ipv4/conf/all/accept_source_route net/ipv4/tcp_syncookies fs/protected_hardlinks fs/protected_symlinks; do
+  [ -r "/proc/sys/$s" ] && kv sysctl "$s $(cat "/proc/sys/$s" 2>/dev/null)"
+done
+
+[ "$(cat /sys/module/apparmor/parameters/enabled 2>/dev/null)" = Y ] && kv mac apparmor
+[ "$(cat /sys/fs/selinux/enforce 2>/dev/null)" = 1 ] && kv mac selinux
+[ -e /sys/fs/selinux/enforce ] && [ "$(cat /sys/fs/selinux/enforce 2>/dev/null)" = 0 ] && kv selinux_permissive 1
+
+if [ -r /proc/meminfo ]; then
+  kv mem_kb "$(awk '/^MemTotal:/ {print $2}' /proc/meminfo)"
+  kv swap_kb "$(awk '/^SwapTotal:/ {print $2}' /proc/meminfo)"
 fi
 kv done 1
 `
+
+// sysctlBaseline is what docs/security.md recommends for each kernel setting
+// the check reads, as /proc/sys paths: any of the values is fine. ip_forward
+// and strict rp_filter are left out on purpose: Docker and WireGuard need them.
+var sysctlBaseline = map[string][]string{
+	"kernel/kptr_restrict":                  {"2"},
+	"kernel/dmesg_restrict":                 {"1"},
+	"kernel/unprivileged_bpf_disabled":      {"1", "2"},
+	"kernel/yama/ptrace_scope":              {"1", "2", "3"},
+	"net/ipv4/conf/all/accept_redirects":    {"0"},
+	"net/ipv4/conf/all/send_redirects":      {"0"},
+	"net/ipv6/conf/all/accept_redirects":    {"0"},
+	"net/ipv4/conf/all/accept_source_route": {"0"},
+	"net/ipv4/tcp_syncookies":               {"1"},
+	"fs/protected_hardlinks":                {"1"},
+	"fs/protected_symlinks":                 {"1"},
+}
+
+// smallMemoryKB is where a machine without swap risks the OOM killer picking
+// a container: 4 GiB.
+const smallMemoryKB = 4 << 20
+
+// parseHardening adds the report-only checks of #404: time sync, kernel
+// settings, container confinement, swap and Docker's log rotation.
+func parseHardening(vals map[string][]string, first func(string) string, add func(check, level, msg string)) {
+	switch first("timesync") {
+	case "yes":
+		add("time", LevelOK, "the clock is synchronized")
+	case "no":
+		add("time", LevelWarn, "the clock isn't synchronized: TLS, sign-in codes and backups need the right time; turn on systemd-timesyncd or chrony")
+	}
+
+	var off []string
+	for _, line := range vals["sysctl"] {
+		path, v, ok := strings.Cut(line, " ")
+		want, known := sysctlBaseline[path]
+		if !ok || !known || slices.Contains(want, v) {
+			continue
+		}
+		off = append(off, fmt.Sprintf("%s=%s (recommended %s)", strings.ReplaceAll(path, "/", "."), v, want[0]))
+	}
+	switch {
+	case len(off) > 0:
+		slices.Sort(off)
+		add("sysctl", LevelWarn, "kernel settings differ from the recommended baseline: "+strings.Join(off, ", "))
+	case len(vals["sysctl"]) > 0:
+		add("sysctl", LevelOK, "kernel settings match the recommended baseline")
+	}
+
+	switch mac := vals["mac"]; {
+	case len(mac) > 0:
+		add("mac", LevelOK, strings.Join(mac, ", ")+" confines containers")
+	case first("selinux_permissive") == "1":
+		add("mac", LevelWarn, "SELinux is permissive, so it doesn't confine containers")
+	default:
+		add("mac", LevelWarn, "neither AppArmor nor SELinux confines containers here (report only: NepFleet doesn't change it)")
+	}
+
+	mem, _ := strconv.Atoi(first("mem_kb"))
+	if swap, err := strconv.Atoi(first("swap_kb")); err == nil && mem > 0 && mem < smallMemoryKB && swap == 0 {
+		add("swap", LevelWarn, fmt.Sprintf("no swap with %d MiB of memory: when it runs out, the kernel kills a container; add a swap file or zram", mem/1024))
+	}
+
+	if first("docker") == "1" {
+		switch driver := first("log_driver"); {
+		case driver == "json-file" && first("log_max_size") == "1":
+			add("docker-logs", LevelOK, "container logs are rotated (max-size in /etc/docker/daemon.json)")
+		case driver == "json-file" && first("daemon_json") == "1":
+			add("docker-logs", LevelWarn, "container logs grow without a limit: set log-opts max-size in /etc/docker/daemon.json, or use the local log driver")
+		case driver == "json-file":
+			add("docker-logs", LevelWarn, "container logs grow without a limit unless /etc/docker/daemon.json sets max-size (it can't be read here)")
+		case driver != "":
+			add("docker-logs", LevelOK, "container logs go to the "+driver+" log driver")
+		}
+	}
+}

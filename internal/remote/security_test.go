@@ -7,6 +7,7 @@ import (
 	"context"
 	"os/exec"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -123,6 +124,61 @@ func TestNewProblems(t *testing.T) {
 	_, now = NewProblems(nil, now)
 	if fresh, _ := NewProblems(fs, now); len(fresh) != 2 {
 		t.Errorf("%+v", fresh)
+	}
+}
+
+// The report-only hardening checks (#404): time, kernel settings,
+// confinement, swap and Docker's log rotation.
+func TestHardeningFindings(t *testing.T) {
+	out := []byte(strings.Join([]string{
+		"docker=1", "log_driver=json-file", "daemon_json=1",
+		"timesync=no",
+		"sysctl=kernel/kptr_restrict 0", "sysctl=kernel/unprivileged_bpf_disabled 2", "sysctl=fs/protected_symlinks 1",
+		"sysctl=kernel/unknown_one 7",
+		"mem_kb=2000000", "swap_kb=0",
+		"done=1",
+	}, "\n"))
+	fs := parseSecurity(out)
+	for check, want := range map[string]string{
+		"time": LevelWarn, "sysctl": LevelWarn, "mac": LevelWarn, "swap": LevelWarn, "docker-logs": LevelWarn,
+	} {
+		if got := level(fs, check); got != want {
+			t.Errorf("%s: %q, want %q", check, got, want)
+		}
+	}
+	for _, f := range fs {
+		if f.Check == "sysctl" && (!strings.Contains(f.Message, "kernel.kptr_restrict=0") || strings.Contains(f.Message, "bpf") || strings.Contains(f.Message, "unknown")) {
+			t.Errorf("sysctl: %s", f.Message)
+		}
+		if f.Level == LevelBad && slices.Contains([]string{"time", "sysctl", "mac", "swap", "docker-logs"}, f.Check) {
+			t.Errorf("report-only checks must not count as problems: %+v", f)
+		}
+	}
+
+	good := parseSecurity([]byte("docker=1\nlog_driver=json-file\ndaemon_json=1\nlog_max_size=1\ntimesync=yes\nsysctl=kernel/kptr_restrict 2\nmac=apparmor\nmem_kb=16000000\nswap_kb=0\ndone=1\n"))
+	for _, check := range []string{"time", "sysctl", "mac", "docker-logs"} {
+		if got := level(good, check); got != LevelOK {
+			t.Errorf("good %s: %q", check, got)
+		}
+	}
+	if got := level(good, "swap"); got != "" {
+		t.Errorf("swap with enough memory: %q", got)
+	}
+	if got := level(parseSecurity([]byte("docker=1\nlog_driver=local\ndone=1\n")), "docker-logs"); got != LevelOK {
+		t.Errorf("local driver: %q", got)
+	}
+	// Docker's nftables backend has no DOCKER-USER chain to point to.
+	for backend, want := range map[string]string{"nftables": "no DOCKER-USER chain", "iptables+firewalld": "in the DOCKER-USER chain"} {
+		fs := parseSecurity([]byte("docker=1\nfirewall_known=1\nfirewall=firewalld\nfw_backend=" + backend + "\ndone=1\n"))
+		var msg string
+		for _, f := range fs {
+			if f.Check == "firewall-docker" {
+				msg = f.Message
+			}
+		}
+		if !strings.Contains(msg, want) {
+			t.Errorf("%s: %q", backend, msg)
+		}
 	}
 }
 
