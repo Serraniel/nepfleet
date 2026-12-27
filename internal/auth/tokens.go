@@ -38,7 +38,14 @@ const (
 // only it and admin may send alerts.
 const ScopeNotify = "notify"
 
-var scopeRank = map[string]int{ScopeNotify: -1, ScopeRead: 0, ScopeApply: 1, ScopeEdit: 2, ScopeAdmin: 3}
+// ScopeMetrics only reads GET /metrics, for a Prometheus that holds the token
+// in its config. The read scope and above may read it too.
+const ScopeMetrics = "metrics"
+
+var scopeRank = map[string]int{ScopeMetrics: -2, ScopeNotify: -1, ScopeRead: 0, ScopeApply: 1, ScopeEdit: 2, ScopeAdmin: 3}
+
+// scopeNames lists the scopes for messages, in rank order.
+const scopeNames = "read, apply, edit, admin, notify or metrics"
 
 // ValidScope reports a known scope.
 func ValidScope(s string) bool { _, ok := scopeRank[s]; return ok }
@@ -62,6 +69,15 @@ type Token struct {
 func (t Token) Allows(scope, stack string) bool {
 	if scope == ScopeNotify {
 		return t.Scope == ScopeNotify || t.Scope == ScopeAdmin
+	}
+	if scope == ScopeMetrics {
+		// A metrics token sees every stack's numbers; read and above see
+		// those of their stacks (Allows(ScopeRead, stack) for each).
+		if t.Scope == ScopeMetrics {
+			return true
+		}
+		r, ok := scopeRank[t.Scope]
+		return ok && r >= scopeRank[ScopeRead] && (stack == "" || len(t.Stacks) == 0 || slices.Contains(t.Stacks, stack))
 	}
 	if r, ok := scopeRank[t.Scope]; !ok || r < scopeRank[scope] {
 		return false
@@ -88,10 +104,13 @@ func (s *Store) now() time.Time {
 // checkNew validates what a new token is made of.
 func checkNew(name, scope string, stacks []string, ttl time.Duration) error {
 	if !ValidScope(scope) {
-		return fmt.Errorf("scope is %s, %s, %s, %s or %s", ScopeRead, ScopeApply, ScopeEdit, ScopeAdmin, ScopeNotify)
+		return errors.New("scope is " + scopeNames)
 	}
 	if scope == ScopeNotify && len(stacks) > 0 {
 		return errors.New("a notify token cannot be limited to stacks: it reads none")
+	}
+	if scope == ScopeMetrics && len(stacks) > 0 {
+		return errors.New("a metrics token cannot be limited to stacks: its numbers are about the whole fleet")
 	}
 	if name == "" || strings.ContainsAny(name, "\n\r") {
 		return errors.New("a token needs a name")

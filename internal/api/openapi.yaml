@@ -1636,7 +1636,7 @@ paths:
       tags: [server]
       operationId: metrics
       summary: Prometheus metrics
-      description: Needs the read scope, filtered like the rest, since stack names aren't for anyone who reaches the port.
+      description: Needs the metrics scope, which reads nothing else and covers every stack, or the read scope, filtered to the token's stacks. Stack names aren't for anyone who reaches the port.
       responses:
         "200":
           description: Prometheus' text format
@@ -2441,7 +2441,7 @@ components:
       properties:
         id: { type: string }
         name: { type: string }
-        scope: { type: string, enum: [read, apply, edit, admin, notify] }
+        scope: { type: string, enum: [read, apply, edit, admin, notify, metrics] }
         stacks: { type: array, items: { type: string }, description: "Empty: all stacks" }
         created: { type: string, format: date-time }
         expires: { type: string, format: date-time }
@@ -2451,7 +2451,7 @@ components:
       required: [name, scope, days]
       properties:
         name: { type: string, maxLength: 64 }
-        scope: { type: string, enum: [read, apply, edit, admin, notify] }
+        scope: { type: string, enum: [read, apply, edit, admin, notify, metrics] }
         stacks: { type: array, items: { type: string } }
         days: { type: integer, minimum: 1, maximum: 3650 }
     CreatedToken:

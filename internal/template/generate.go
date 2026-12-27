@@ -31,7 +31,7 @@ func (g Generate) Value() (string, error) {
 	if g.Kind == KindBcrypt {
 		return "", fmt.Errorf("%s: a bcrypt hash is made from %s", g.Name, g.From)
 	}
-	if g.Kind == KindNotifyToken {
+	if TokenScope(g.Kind) != "" {
 		// The shape of an API token: NepFleet registers it when the stack
 		// is applied (auth.Store.Register).
 		b := make([]byte, 32)

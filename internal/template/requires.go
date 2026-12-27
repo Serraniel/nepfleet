@@ -68,8 +68,9 @@ var (
 	// that came after the first release (valueFields lists the fields).
 	valueSince = map[string]map[string]string{
 		"spec.generate[].kind": {
-			KindNotifyToken: "0.4.0",
-			KindBcrypt:      "0.4.0",
+			KindNotifyToken:  "0.4.0",
+			KindMetricsToken: "0.4.0",
+			KindBcrypt:       "0.4.0",
 		},
 	}
 	// valueFields are the fields that take one of a list of values: the

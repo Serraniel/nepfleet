@@ -77,6 +77,24 @@ func TestMetrics(t *testing.T) {
 	if strings.Contains(body, `stack="db"`) || !strings.Contains(body, "nepfleet_stacks 1\n") {
 		t.Errorf("a limited token sees too much:\n%s", body)
 	}
+
+	// A metrics token: every stack here, and nothing else anywhere.
+	metrics, _, err := tokens.Create("prometheus", auth.ScopeMetrics, nil, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if body := get(metrics).Body.String(); !strings.Contains(body, "nepfleet_stacks 2\n") || !strings.Contains(body, `stack="db"`) {
+		t.Errorf("a metrics token sees every stack's numbers:\n%s", body)
+	}
+	for _, path := range []string{"/api/v1/stacks", "/api/v1/events"} {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req.Header.Set("Authorization", "Bearer "+metrics)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusForbidden {
+			t.Errorf("a metrics token on %s: %d", path, rec.Code)
+		}
+	}
 }
 
 func TestMetricsEscapeLabels(t *testing.T) {

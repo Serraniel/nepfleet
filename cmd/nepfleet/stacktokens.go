@@ -10,7 +10,7 @@ import (
 	"github.com/Serraniel/nepfleet/internal/template"
 )
 
-// A stack's API token (generate kind notify-token) lasts a year and is made
+// A stack's API token (generate kind notify-token or metrics-token) lasts a year and is made
 // again on the first apply in its last two months.
 const (
 	stackTokenTTL   = 365 * 24 * time.Hour
@@ -35,7 +35,7 @@ func (e *env) staleTokens(tpl *template.Template, sec map[string]string) map[str
 	out, cloned := sec, false
 	for _, g := range tpl.Spec.Generate {
 		v, ok := sec[g.Name]
-		if g.Kind != template.KindNotifyToken || !ok {
+		if template.TokenScope(g.Kind) == "" || !ok {
 			continue
 		}
 		if valid, known := store.ValidFor(v, stackTokenRenew); known && !valid {

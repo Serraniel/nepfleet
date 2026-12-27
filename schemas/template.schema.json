@@ -194,10 +194,11 @@
                 "type": "string"
               },
               "kind": {
-                "description": "Kind secret is random text of Length; notify-token is an API token of scope notify, which NepFleet registers when the stack is applied and renews before it expires. It needs no length or encoding. bcrypt is the hash of From (a generated value above it, or an input), for apps that take a password hash (htpasswd, users files); it's made again only when From changes.",
+                "description": "Kind secret is random text of Length; notify-token is an API token of scope notify, which NepFleet registers when the stack is applied and renews before it expires, and metrics-token one of scope metrics (it reads only GET /metrics). They need no length or encoding. bcrypt is the hash of From (a generated value above it, or an input), for apps that take a password hash (htpasswd, users files); it's made again only when From changes.",
                 "enum": [
                   "secret",
                   "notify-token",
+                  "metrics-token",
                   "bcrypt"
                 ],
                 "type": "string"
