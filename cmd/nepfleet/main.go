@@ -329,7 +329,7 @@ func serve(args []string, stderr io.Writer) error {
 	oidcIssuer := fs.String("oidc-issuer", "", "turn on sign-in through this OpenID Connect provider; its client secret comes from NEPFLEET_OIDC_CLIENT_SECRET")
 	oidcClient := fs.String("oidc-client-id", "", "this server's client ID at the provider")
 	oidcRedirect := fs.String("oidc-redirect-url", "", "this server's public /api/v1/auth/oidc/callback URL")
-	oidcAllow := fs.String("oidc-allow", "", "comma separated: who may sign in, as verified emails, sub:<subject> or group:<name>; each can do everything")
+	oidcAllow := fs.String("oidc-allow", "", "comma separated: who may sign in, as verified emails, sub:<subject> or group:<name>; someone new starts with the read role (nepfleet user role)")
 	mcpOn := fs.Bool("mcp", envBool("NEPFLEET_MCP"), "serve MCP at /api/v1/mcp, so AI agents can work with the fleet as far as their API token allows (or NEPFLEET_MCP=true)")
 	allowExec := fs.Bool("allow-exec", envBool("NEPFLEET_ALLOW_EXEC"), "let edit tokens and people run commands in stacks' containers, over the API and MCP (or NEPFLEET_ALLOW_EXEC=true)")
 	if err := fs.Parse(args); err != nil {

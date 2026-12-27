@@ -12,7 +12,7 @@ import (
 	"github.com/Serraniel/nepfleet/internal/auth"
 )
 
-// A code is six digits and every session can do everything, so guessing has to
+// A code is six digits and a session may be an admin's, so guessing has to
 // stay out of reach from many addresses too: failures also count per user. That
 // lets anyone block a user's codes for a while, but not their passkeys.
 const (

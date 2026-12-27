@@ -36,7 +36,7 @@ const (
 
 // OIDC is signing in through an identity provider (Pocket ID, Authelia, …). A
 // provider often lets many people have accounts, so Allow says who may come in;
-// a person who signs in can do everything.
+// what they may do then is their role (read for someone new).
 type OIDC struct {
 	Issuer       string
 	ClientID     string
