@@ -1390,6 +1390,47 @@ paths:
         "404": { $ref: "#/components/responses/NotFound" }
         "409": { description: "confirm isn't the stack's name, or another operation runs" }
         "422": { description: "Not an archive name, no volume-backup stack here, or the stack runs elsewhere" }
+  /api/v1/stacks/{name}/tasks:
+    get:
+      tags: [stacks]
+      operationId: stackTasks
+      summary: The stack's scheduled tasks (spec.tasks) and their last runs (edit scope)
+      description: >-
+        Edit scope, because a run's output can hold anything the command prints.
+      parameters:
+        - { $ref: "#/components/parameters/StackName" }
+      responses:
+        "200":
+          description: The tasks, in stack.yaml's order
+          content:
+            application/json:
+              schema: { type: array, items: { $ref: "#/components/schemas/TaskInfo" } }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { description: The scope isn't edit }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /api/v1/stacks/{name}/tasks/{task}/run:
+    post:
+      tags: [stacks]
+      operationId: runStackTask
+      summary: Run one of the stack's tasks now, as a job (apply scope)
+      description: >-
+        As nepfleet task run. The job fails when the task does, and a failure sends
+        task.failed. Follow the job at /api/v1/jobs/{id}.
+      parameters:
+        - { $ref: "#/components/parameters/StackName" }
+        - { name: task, in: path, required: true, schema: { type: string } }
+      responses:
+        "202":
+          description: Started
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Job" }
+        "400": { description: Not a task name }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { description: The scope isn't apply }
+        "404": { description: No such stack or task }
+        "409": { description: The task is running already }
+        "422": { description: The stack runs on another host }
   /api/v1/stacks/{name}/removal:
     get:
       tags: [stacks]
@@ -2314,6 +2355,27 @@ components:
         archive: { type: string }
         volumes: { type: array, items: { type: string }, description: "Volume keys; all when empty" }
         confirm: { type: string, description: "The stack's name" }
+    TaskInfo:
+      type: object
+      required: [name, service, command, schedule, next]
+      properties:
+        name: { type: string }
+        service: { type: string }
+        command: { type: array, items: { type: string } }
+        schedule: { type: string, description: "For people: daily at 03:00, every 6h, …" }
+        next: { type: string, format: date-time, description: "When it runs next; now when it is overdue" }
+        last: { $ref: "#/components/schemas/TaskRun" }
+    TaskRun:
+      type: object
+      required: [started, duration, ok, exit, output, by]
+      properties:
+        started: { type: string, format: date-time }
+        duration: { type: string }
+        ok: { type: boolean }
+        exit: { type: integer }
+        error: { type: string, description: "Why it failed: its exit code, a timeout, no running container" }
+        output: { type: string, description: "The end of what it printed" }
+        by: { type: string, description: "schedule, cli, or the person or token that ran it" }
     RenderedFile:
       type: object
       required: [path, content]

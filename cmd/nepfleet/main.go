@@ -82,6 +82,7 @@ Usage:
   nepfleet key backup --out FILE        copy the age key, encrypted with a passphrase (or --recipient)
   nepfleet mirror                       push origin's branches and tags to fleet.yaml's spec.mirrors (no force, no deletes)
   nepfleet history <stack>              versions of a stack in the fleet repository
+  nepfleet task list|run <stack> [task] a stack's scheduled tasks (spec.tasks): their last runs, or run one now
   nepfleet restore <stack> --archive F  put a stack's volumes back from a volume-backup archive
   nepfleet rollback <stack> [commit]    restore an earlier version, commit and apply (also brings back a removed stack)
   nepfleet rollback --last-good <stack> [--all]   go back to the newest version that ran stably
@@ -163,6 +164,8 @@ func run(args []string, stdout, stderr io.Writer) error {
 		return serve(args[1:], stderr)
 	case "doctor":
 		return cmdDoctor(args[1:], stdout, stderr)
+	case "task":
+		return cmdTask(args[1:], stdout, stderr)
 	case "new":
 		return cmdNew(args[1:], stdout, stderr)
 	case "plan":
@@ -419,6 +422,9 @@ func serve(args []string, stderr io.Writer) error {
 	// half updated. Only a second signal does.
 	applyCtx, abortApply := context.WithCancel(context.Background())
 	defer abortApply()
+	// Stacks' scheduled tasks (spec.tasks): run by the loop below, or now
+	// through the API.
+	tasks := &taskLoop{c: c, log: stderr, started: time.Now(), running: map[string]bool{}}
 	srv := api.Server(*addr, api.Options{
 		Info:           api.Info{Name: *name, Version: version, APIVersion: "v1"},
 		AllowedOrigins: allowed,
@@ -573,6 +579,10 @@ func serve(args []string, stderr io.Writer) error {
 			return importComposeAPI(ctx, c, req, by)
 		},
 		Backups: func(ctx context.Context, stack string) (api.Backups, error) { return backupsAPI(ctx, c, stack) },
+		Tasks:   func(_ context.Context, stack string) ([]api.TaskInfo, error) { return tasksAPI(c, stack) },
+		StartTask: func(_ context.Context, stack, task, by string) (func(io.Writer) error, error) {
+			return tasks.start(applyCtx, stack, task, by)
+		},
 		StartRestore: func(_ context.Context, stack, archive string, volumes []string, by string) (func(io.Writer) error, error) {
 			return startRestore(applyCtx, c, stack, archive, volumes, by)
 		},
@@ -675,6 +685,7 @@ func serve(args []string, stderr io.Writer) error {
 	if reconcile != nil {
 		go reconcile.run(ctx)
 	}
+	go tasks.run(ctx)
 	errc := make(chan error, 1)
 	srv.TLSConfig = tlsConfig
 	go func() {

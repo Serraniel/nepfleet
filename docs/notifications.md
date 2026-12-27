@@ -48,6 +48,7 @@ Each channel's last send attempt is kept in `<state>/notify/deliveries.json`: wh
 | `container.oom` / `container.unhealthy` | error / warning | yes, by `watch` |
 | `container.recovered` (ran 10 minutes after a crash, crash loop or OOM kill) / `container.healthy` (passes its health check after `container.unhealthy`) | info | yes, by `watch` |
 | `egress.denied` (a stack in egress mode enforce was refused connections) | warning | yes, by `watch` |
+| `task.failed` (a [scheduled task](tasks.md) exited with an error, timed out, or found no container) | warning | yes, by `serve` and `task run` |
 | `host.security_problem` | warning | yes, by `doctor --security --notify` |
 | `security.vulnerable_image` | warning | yes, by `sbom --advisories --notify` |
 | `key.backup` (the age key was downloaded through the API) | warning | yes |

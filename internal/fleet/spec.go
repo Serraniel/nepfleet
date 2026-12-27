@@ -262,6 +262,9 @@ type StackSpec struct {
 	SnapshotExclude []string `yaml:"snapshotExclude"`
 	// SignOn: how the stack's users sign in (docs/sign-on.md).
 	SignOn *SignOn `yaml:"signOn"`
+	// Tasks are commands run in the stack's services on a schedule
+	// (docs/tasks.md).
+	Tasks []Task `yaml:"tasks"`
 }
 
 // BotCheck is a stack's Anubis settings.
@@ -584,6 +587,9 @@ func loadStack(dir string) (*Stack, error) {
 		bad("spec.egress: %v", err)
 	}
 	if err := checkSignOn(s.Spec.SignOn); err != nil {
+		bad("%v", err)
+	}
+	if err := checkTasks(s.Spec.Tasks, s.Spec.Mode); err != nil {
 		bad("%v", err)
 	}
 	if b := s.Spec.BotCheck; b != nil {

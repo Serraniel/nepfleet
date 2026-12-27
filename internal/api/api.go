@@ -205,6 +205,10 @@ type Options struct {
 	// restores its volumes from one, answering the run to start as a job.
 	Backups      func(ctx context.Context, stack string) (Backups, error)
 	StartRestore func(ctx context.Context, stack, archive string, volumes []string, by string) (func(log io.Writer) error, error)
+	// Tasks lists a stack's scheduled tasks; StartTask runs one now, as a job
+	// (ErrNotFound for an unknown task, ErrBusy while it runs already).
+	Tasks     func(ctx context.Context, stack string) ([]TaskInfo, error)
+	StartTask func(ctx context.Context, stack, task, by string) (func(log io.Writer) error, error)
 	// RemovalPlan is what removing a stack does; StartRemove checks the
 	// request against it (ErrPlanChanged, RefusedError, ErrBusy) and answers
 	// the removal to run as a job.
@@ -409,6 +413,7 @@ func Handler(o Options) http.Handler {
 	}))
 	js := newJobs()
 	registerRestore(mux, o, l, js)
+	registerTasks(mux, o, l, js)
 	registerRemove(mux, o, l, js)
 	mux.HandleFunc("POST /api/v1/stacks/{name}/apply", requireAuth(o, l, auth.ScopeApply, forStack(auth.ScopeApply, func(w http.ResponseWriter, r *http.Request, name string) {
 		if o.StartApply == nil {
