@@ -11,6 +11,49 @@ import (
 	"github.com/Serraniel/neptide/pkg/kuma"
 )
 
+// A list of labels becomes a mapping when NepFleet adds one, and Compose
+// doesn't interpolate a mapping's keys: the metube template's basic auth
+// user ran as the text "${METUBE_USER}" (templates#227).
+func TestLabelKeyVariables(t *testing.T) {
+	in := []byte(`services:
+  web:
+    image: x
+    labels:
+      - "caddy.basic_auth.${USER}=${HASH}"
+      - "a.$USER.b=1"
+      - "c.${MISSING:-def}=2"
+      - "d.$${LITERAL}=3"
+      - "kuma.web.http.name=Web"
+`)
+	env := map[string]string{"USER": "admin", "HASH": "$2a$10$x"}
+	out, err := WithKumaTag(in, "hosta", "shop", env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Services map[string]struct {
+			Labels map[string]string `yaml:"labels"`
+		} `yaml:"services"`
+	}
+	if err := yaml.Unmarshal(out, &doc); err != nil {
+		t.Fatal(err)
+	}
+	l := doc.Services["web"].Labels
+	for k, v := range map[string]string{
+		"caddy.basic_auth.admin": "${HASH}", // values stay for Compose to interpolate
+		"a.admin.b":              "1",
+		"c.def":                  "2",
+		"d.${LITERAL}":           "3",
+	} {
+		if got, ok := l[k]; !ok || got != v {
+			t.Errorf("%s = %q (%v); labels %v", k, got, ok, l)
+		}
+	}
+	if strings.Contains(string(out), "${USER}") {
+		t.Errorf("a key kept its variable:\n%s", out)
+	}
+}
+
 func TestWithKumaTag(t *testing.T) {
 	in := []byte(`services:
   web:
@@ -35,7 +78,7 @@ func TestWithKumaTag(t *testing.T) {
     labels:
       caddy: web.example.test
 `)
-	out, err := WithKumaTag(in, "hosta", "shop")
+	out, err := WithKumaTag(in, "hosta", "shop", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -75,11 +118,11 @@ func TestWithKumaTag(t *testing.T) {
 	if !strings.Contains(string(out), "# pinned") {
 		t.Error("comments lost")
 	}
-	again, err := WithKumaTag(out, "hosta", "shop")
+	again, err := WithKumaTag(out, "hosta", "shop", nil)
 	if err != nil || string(again) != string(out) {
 		t.Errorf("not stable when applied twice:\n%s", again)
 	}
-	if same, _ := WithKumaTag(in, "", "shop"); string(same) != string(in) {
+	if same, _ := WithKumaTag(in, "", "shop", nil); string(same) != string(in) {
 		t.Error("changed without a host")
 	}
 }

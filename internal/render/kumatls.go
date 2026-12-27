@@ -55,7 +55,7 @@ func WithKumaInternalCA(compose []byte, env map[string]string) ([]byte, error) {
 			continue
 		}
 		if labels.Kind == yaml.SequenceNode {
-			labels = listToMap(labels)
+			labels = labelsToMap(labels, env)
 		}
 		if labels.Kind != yaml.MappingNode {
 			continue

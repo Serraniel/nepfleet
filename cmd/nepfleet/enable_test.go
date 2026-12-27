@@ -3,6 +3,7 @@
 package main
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/Serraniel/nepfleet/internal/fleet"
@@ -15,6 +16,23 @@ func TestFeatures(t *testing.T) {
 			t.Errorf("feature %+v: duplicate or invalid", f)
 		}
 		seen[f.Name], seen["tpl:"+f.Template] = true, true
+	}
+}
+
+// enable --help shows how to use it, outside a fleet too, instead of only
+// "flag: help requested".
+func TestEnableHelp(t *testing.T) {
+	t.Chdir(t.TempDir())
+	for _, arg := range []string{"-h", "-help", "--help"} {
+		var out, errOut strings.Builder
+		if err := cmdEnable([]string{arg}, &out, &errOut); err != nil {
+			t.Fatalf("%s: %v", arg, err)
+		}
+		for _, want := range []string{"usage: nepfleet enable", "--target", "backups"} {
+			if !strings.Contains(out.String(), want) {
+				t.Errorf("%s: no %q in:\n%s", arg, want, out.String())
+			}
+		}
 	}
 }
 
