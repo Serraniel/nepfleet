@@ -34,6 +34,10 @@ var features = []feature{
 // a feature it lists them and the stacks that already provide them. The
 // stacks are ordinary stacks: versioned, planned and rolled back as usual.
 func cmdEnable(args []string, stdout, stderr io.Writer) error {
+	if len(args) > 0 && slices.Contains([]string{"-h", "-help", "--help"}, args[0]) {
+		enableUsage(stdout)
+		return nil
+	}
 	if len(args) == 0 || strings.HasPrefix(args[0], "-") {
 		return listFeatures(args, stdout, stderr)
 	}
@@ -54,6 +58,18 @@ func cmdEnable(args []string, stdout, stderr io.Writer) error {
 		}
 	}
 	return cmdNew(append([]string{f.Template}, args[1:]...), stdout, stderr)
+}
+
+// enableUsage is enable's --help. It needs no fleet, so it works anywhere.
+func enableUsage(w io.Writer) {
+	fmt.Fprintln(w, "usage: nepfleet enable                      list the features and the stacks that provide them")
+	fmt.Fprintln(w, "       nepfleet enable <feature> [<name>]   add a feature's system stack")
+	fmt.Fprintln(w, "\nA feature is nepfleet new <template> with its system template and takes the same")
+	fmt.Fprintln(w, "flags (--target, --set, …; see nepfleet new --help). A second stack for one feature")
+	fmt.Fprintln(w, "needs its own <name>, for example Dozzle on another host.\n\nFeatures:")
+	for _, f := range features {
+		fmt.Fprintf(w, "  %-14s %-14s %s\n", f.Name, f.Template, f.What)
+	}
 }
 
 func listFeatures(args []string, stdout, stderr io.Writer) error {
