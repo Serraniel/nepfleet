@@ -564,22 +564,31 @@ func writeFiles(dir string, files map[string][]byte, prev *Manifest) error {
 	if err := os.Chmod(dir, 0o700); err != nil { //nolint:gosec // a directory: needs its execute bit
 		return err
 	}
+	// Everything through a root at the directory: a container that bind-mounts
+	// a folder of it may have swapped a path for a symbolic link, and nothing
+	// may resolve outside it.
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Close() }()
 	for path, content := range files {
 		if !filepath.IsLocal(path) {
 			return fmt.Errorf("refusing to write outside the stack directory: %s", path)
 		}
-		full := filepath.Join(dir, path)
-		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil { //nolint:gosec // bind-mounted into containers
-			return err
+		if d := filepath.Dir(path); d != "." {
+			if err := root.MkdirAll(d, 0o755); err != nil { //nolint:gosec // bind-mounted into containers
+				return err
+			}
 		}
-		if err := os.WriteFile(full, content, fileMode(path)); err != nil {
+		if err := root.WriteFile(path, content, fileMode(path)); err != nil {
 			return err
 		}
 	}
 	if prev != nil {
 		for _, path := range prev.Files {
 			if _, ok := files[path]; !ok && filepath.IsLocal(path) {
-				if err := os.Remove(filepath.Join(dir, path)); err != nil && !errors.Is(err, os.ErrNotExist) {
+				if err := root.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 					return err
 				}
 			}
@@ -590,25 +599,37 @@ func writeFiles(dir string, files map[string][]byte, prev *Manifest) error {
 
 // backup copies the managed files of the current version to .nepfleet/prev.
 func backup(dir string, man *Manifest) error {
-	prevDir := filepath.Join(dir, metaDir, "prev")
-	if err := os.RemoveAll(prevDir); err != nil {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	// Through a root at the directory, as writeFiles.
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Close() }()
+	prevDir := filepath.Join(metaDir, "prev")
+	if err := root.RemoveAll(prevDir); err != nil {
 		return err
 	}
 	if man == nil {
-		return os.MkdirAll(filepath.Join(dir, metaDir), 0o700)
+		return root.MkdirAll(metaDir, 0o700)
 	}
 	for _, path := range man.Files {
-		raw, err := os.ReadFile(filepath.Join(dir, path))
+		if !filepath.IsLocal(path) {
+			continue
+		}
+		raw, err := root.ReadFile(path)
 		if errors.Is(err, os.ErrNotExist) {
 			continue
 		} else if err != nil {
 			return err
 		}
 		dst := filepath.Join(prevDir, path)
-		if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
+		if err := root.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
 			return err
 		}
-		if err := os.WriteFile(dst, raw, 0o600); err != nil {
+		if err := root.WriteFile(dst, raw, 0o600); err != nil {
 			return err
 		}
 	}
@@ -617,20 +638,34 @@ func backup(dir string, man *Manifest) error {
 
 // restore puts the backed-up version back and removes files it did not have.
 func restore(dir string, current map[string][]byte, prev *Manifest) error {
-	prevDir := filepath.Join(dir, metaDir, "prev")
 	files := map[string][]byte{}
+	if len(prev.Files) == 0 {
+		// Nothing was backed up, so no prev folder: only remove what's new.
+		return writeFiles(dir, files, currentManifestOf(current))
+	}
+	root, err := os.OpenRoot(filepath.Join(dir, metaDir, "prev"))
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Close() }()
 	for _, path := range prev.Files {
-		raw, err := os.ReadFile(filepath.Join(prevDir, path))
+		raw, err := root.ReadFile(path)
 		if err != nil {
 			return err
 		}
 		files[path] = raw
 	}
-	var currentManifest = &Manifest{}
+	return writeFiles(dir, files, currentManifestOf(current))
+}
+
+// currentManifestOf lists the files just written, for writeFiles to remove
+// those the restored version doesn't have.
+func currentManifestOf(current map[string][]byte) *Manifest {
+	m := &Manifest{}
 	for path := range current {
-		currentManifest.Files = append(currentManifest.Files, path)
+		m.Files = append(m.Files, path)
 	}
-	return writeFiles(dir, files, currentManifest)
+	return m
 }
 
 func writeManifest(dir string, files map[string][]byte, pins map[string]string, o Options) error {
