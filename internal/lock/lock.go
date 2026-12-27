@@ -19,6 +19,8 @@ import (
 	"go.yaml.in/yaml/v3"
 
 	"github.com/Serraniel/neptide/pkg/registry"
+
+	"github.com/Serraniel/nepfleet/internal/atomicfile"
 )
 
 // File is the lock file name inside a stack directory.
@@ -80,7 +82,7 @@ func (l *Lock) Save(dir string) error {
 		return err
 	}
 	header := "# Image digests and the template commit, written by NepFleet on apply. Commit\n# this file: it makes every revision of the stack reproducible. Update with\n# `nepfleet apply --update-lock`.\n"
-	return os.WriteFile(filepath.Join(dir, File), append([]byte(header), raw...), 0o644) //nolint:gosec // not secret, committed to git
+	return atomicfile.WriteFile(filepath.Join(dir, File), append([]byte(header), raw...), 0o644)
 }
 
 // Resolver resolves a tag to its registry digest.

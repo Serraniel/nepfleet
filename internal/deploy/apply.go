@@ -19,6 +19,7 @@ import (
 
 	"github.com/Serraniel/neptide/pkg/registry"
 
+	"github.com/Serraniel/nepfleet/internal/atomicfile"
 	"github.com/Serraniel/nepfleet/internal/lock"
 	"github.com/Serraniel/nepfleet/internal/render"
 )
@@ -643,7 +644,9 @@ func writeManifest(dir string, files map[string][]byte, pins map[string]string, 
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(filepath.Join(dir, metaDir, "manifest.json"), raw, 0o600)
+	// Whole or not at all: an empty manifest after a full disk would make
+	// the stack look never applied, with nothing to roll back to.
+	return atomicfile.WriteFile(filepath.Join(dir, metaDir, "manifest.json"), raw, 0o600)
 }
 
 // Adopt records out as already applied without touching any container: an
@@ -677,7 +680,7 @@ func RecordVersion(dir, tpl, version string) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(filepath.Join(dir, metaDir, "manifest.json"), raw, 0o600)
+	return atomicfile.WriteFile(filepath.Join(dir, metaDir, "manifest.json"), raw, 0o600)
 }
 
 // Applied returns the manifest of the last successful apply, or nil.
