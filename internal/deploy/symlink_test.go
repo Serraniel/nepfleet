@@ -52,6 +52,21 @@ func TestWriteFilesRemovesInsideOnly(t *testing.T) {
 	outsideUntouched(t, outside)
 }
 
+// Restoring a version that had no files (nothing was backed up, so there is
+// no prev folder) removes what the failed apply wrote, as before.
+func TestRestoreWithoutBackup(t *testing.T) {
+	dir := t.TempDir()
+	if err := writeFiles(dir, map[string][]byte{"compose.yaml": []byte("x")}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := restore(dir, map[string][]byte{"compose.yaml": []byte("x")}, &Manifest{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "compose.yaml")); err == nil {
+		t.Error("the new file is still there")
+	}
+}
+
 // The backup of the last version doesn't read through a swapped-in link.
 func TestBackupStaysInside(t *testing.T) {
 	dir, outside := plantLink(t)

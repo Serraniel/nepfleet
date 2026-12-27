@@ -638,12 +638,16 @@ func backup(dir string, man *Manifest) error {
 
 // restore puts the backed-up version back and removes files it did not have.
 func restore(dir string, current map[string][]byte, prev *Manifest) error {
+	files := map[string][]byte{}
+	if len(prev.Files) == 0 {
+		// Nothing was backed up, so no prev folder: only remove what's new.
+		return writeFiles(dir, files, currentManifestOf(current))
+	}
 	root, err := os.OpenRoot(filepath.Join(dir, metaDir, "prev"))
 	if err != nil {
 		return err
 	}
 	defer func() { _ = root.Close() }()
-	files := map[string][]byte{}
 	for _, path := range prev.Files {
 		raw, err := root.ReadFile(path)
 		if err != nil {
@@ -651,11 +655,17 @@ func restore(dir string, current map[string][]byte, prev *Manifest) error {
 		}
 		files[path] = raw
 	}
-	var currentManifest = &Manifest{}
+	return writeFiles(dir, files, currentManifestOf(current))
+}
+
+// currentManifestOf lists the files just written, for writeFiles to remove
+// those the restored version doesn't have.
+func currentManifestOf(current map[string][]byte) *Manifest {
+	m := &Manifest{}
 	for path := range current {
-		currentManifest.Files = append(currentManifest.Files, path)
+		m.Files = append(m.Files, path)
 	}
-	return writeFiles(dir, files, currentManifest)
+	return m
 }
 
 func writeManifest(dir string, files map[string][]byte, pins map[string]string, o Options) error {
