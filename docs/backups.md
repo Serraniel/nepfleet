@@ -12,9 +12,13 @@ Run one per host: `nepfleet enable backups backup-nas --target nas`.
 ## Restore
 
 ```sh
+nepfleet restore immich --list                          # the archives in the backup folder, newest first
+nepfleet restore immich --archive backup-2026-11-06T03-00-00.tar.gz.age
 nepfleet restore immich --archive /srv/backups/backup-2026-11-06T03-00-00.tar.gz.age
 nepfleet restore immich --archive … --volume db        # only the database volume
 ```
+
+`--archive` takes a file, or a name from `--list`, which is then read from the backup folder of this host's volume-backup stack.
 
 1. **Read the archive:** it is decrypted with the `age` CLI (needed on the host) and the key sops uses (`--identity` for another one).
    - NepFleet lists the stack's volumes in it: the volumes compose created for the stack's project, found by their labels rather than by name, so stack `app` never touches stack `app_x`.
