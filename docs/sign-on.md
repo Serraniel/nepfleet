@@ -2,7 +2,7 @@
 
 One identity provider for the fleet, so users sign in to every app with the same account. NepFleet registers an OpenID Connect client for each stack in the provider and hands the app its issuer, client ID and secret. Nobody sets up clients by hand.
 
-The provider is a stack in the same fleet. [Pocket ID](https://pocket-id.org) is the first one NepFleet supports (version 2.19 or newer). Authelia is planned.
+The provider is a stack in the same fleet. [Pocket ID](https://pocket-id.org) is the first one NepFleet supports: version 2.19 or newer, and 3, whose new admin API NepFleet finds by itself. Clients it made under 2 are still recognized after the upgrade, as Pocket ID 3 keeps their description as notes. Authelia is planned.
 
 ## Setting it up
 
