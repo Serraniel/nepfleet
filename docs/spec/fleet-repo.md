@@ -170,7 +170,7 @@ A plain compose stack is a valid stack. You can paste any `compose.yaml` and Nep
 
 `nepfleet serve` runs `updates apply` itself: ten minutes after it starts, then every 6 hours (`--updates 6h`; `0` turns it off), within `spec.updates.window` when one is set. Run it from a timer only when no server runs. Each run, per stack:
 
-- **`updates: auto` (the default):** a tag rebuilt upstream, such as a security rebuild of `:1`, is applied with the usual health gate and rollback, and the new digest is committed to `lock.yaml`. The commit's author is `automatic updates`. Outside the window, or while the stack's folder has uncommitted changes, it waits and says so once with `update.waiting`; a failed update is `apply.failed` or `apply.rolled_back`.
+- **`updates: auto` (the default):** a tag rebuilt upstream, such as a security rebuild of `:1`, is applied with the usual health gate and rollback, and the new digest is committed to `lock.yaml`. The commit's author is `automatic updates`. Outside the window, or while the stack's folder has uncommitted changes, it waits and says so once with `update.waiting`; a failed update is `apply.failed` or `apply.rolled_back`. A build that wasn't healthy and was rolled back isn't tried again on every run (each try restarts the stack). It waits, said once with `update.waiting`, until the registry has a newer build of the tag, or someone runs `nepfleet apply --update-lock`. A build that failed to pull is tried again next run.
 - **`updates: notify`:** sends `update.available`, once per change.
 - **`updates: off`:** nothing.
 

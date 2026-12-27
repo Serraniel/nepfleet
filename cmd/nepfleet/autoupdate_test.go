@@ -40,6 +40,32 @@ func TestDecideUpdate(t *testing.T) {
 	}
 }
 
+// A build that was rolled back waits; a newer build of the same tag doesn't.
+func TestRejectedBuilds(t *testing.T) {
+	dir := t.TempDir()
+	bad := []imageUpdate{{Image: "alpine", Current: "3.23", Rebuilt: true, Digest: "sha256:b"}, {Image: "x", Current: "1", Next: "2"}}
+	builds := rebuiltBuilds(bad)
+	if builds != "alpine:3.23@sha256:b" {
+		t.Fatalf("builds = %q", builds)
+	}
+	if rejectedBefore(dir, "s", builds) {
+		t.Fatal("rejected before anything was recorded")
+	}
+	if _, err := notifiedOnce(dir, "s (rejected)", builds); err != nil {
+		t.Fatal(err)
+	}
+	if !rejectedBefore(dir, "s", builds) {
+		t.Error("the rolled back build is tried again")
+	}
+	newer := rebuiltBuilds([]imageUpdate{{Image: "alpine", Current: "3.23", Rebuilt: true, Digest: "sha256:c"}})
+	if rejectedBefore(dir, "s", newer) || rejectedBefore(dir, "other", builds) {
+		t.Error("a newer build, or another stack, waits too")
+	}
+	if rejectedBefore(dir, "s", "") {
+		t.Error("nothing rebuilt counts as rejected")
+	}
+}
+
 func TestNotifiedOnce(t *testing.T) {
 	dir := t.TempDir()
 	for _, tc := range []struct {

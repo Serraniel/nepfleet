@@ -22,8 +22,10 @@ type ImageUpdate struct {
 	Beyond string `json:"beyond,omitempty"`
 	// Rebuilt: the current tag points at a newer digest than lock.yaml
 	// pins; apply --update-lock takes it.
-	Rebuilt bool   `json:"rebuilt,omitempty"`
-	Error   string `json:"error,omitempty"`
+	Rebuilt bool `json:"rebuilt,omitempty"`
+	// Digest is what the tag points at now, when it was rebuilt.
+	Digest string `json:"digest,omitempty"`
+	Error  string `json:"error,omitempty"`
 }
 
 func registerUpdates(mux *http.ServeMux, o Options, l *limiter) {

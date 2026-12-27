@@ -132,7 +132,7 @@ func (e *env) checkImage(ctx context.Context, stack, img string, tracks map[stri
 		case err != nil:
 			u.Error = strings.TrimPrefix(u.Error+"; ", "; ") + err.Error()
 		case d != pinned:
-			u.Rebuilt = true
+			u.Rebuilt, u.Digest = true, d
 		}
 	}
 	return u

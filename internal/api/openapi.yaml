@@ -2782,6 +2782,7 @@ components:
         next: { type: string, description: The newest tag the track allows; it comes with a template update }
         beyond: { type: string, description: A newer tag outside the track }
         rebuilt: { type: boolean, description: "The tag points at a newer digest than lock.yaml pins; apply --update-lock takes it" }
+        digest: { type: string, description: "What the tag points at now, when rebuilt" }
         error: { type: string }
     Alert:
       type: object
