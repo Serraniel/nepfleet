@@ -65,7 +65,9 @@ NepFleet reaches the provider at its URL, as users do. The host NepFleet runs on
 
 ## Removing a stack
 
-Stacks are removed by hand for now, and so are their clients: in Pocket ID, under OIDC clients, delete the client with the stack's name. The same goes for a stack switched from integrated to custom or none. NepFleet's clients say so in their description.
+`nepfleet remove` (and Remove in the app) deletes the stack's client in the provider, when NepFleet made it: its description still says so. A client that someone else made, or whose description was changed by hand, is kept, and the removal says so.
+
+A stack switched from integrated to custom or none keeps its client for now: delete it in Pocket ID, under OIDC clients, by the stack's name.
 
 ## For templates
 
