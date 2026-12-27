@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // ErrDowngrade means the target version is older than the installed one.
@@ -237,6 +238,11 @@ func checkMigration(m Migration) []string {
 		}
 		if st.Wait != "" && (st.Wait != "healthy" || !st.Deploy) {
 			bad = append(bad, fmt.Sprintf("steps[%d]: wait is healthy, on a deploy step", i))
+		}
+		if st.Timeout != "" {
+			if d, err := time.ParseDuration(st.Timeout); err != nil || d <= 0 || d > MaxStepTimeout {
+				bad = append(bad, fmt.Sprintf("steps[%d]: timeout %q must be a duration such as 30m, at most %s", i, st.Timeout, MaxStepTimeout))
+			}
 		}
 	}
 	if deploys > 1 {

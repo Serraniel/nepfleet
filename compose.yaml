@@ -73,6 +73,10 @@ services:
       retries: 3
     labels:
       neptide.enable: "true"
+      # A pinned version (host install pins the installing release) takes the
+      # patch releases of its line by itself; a new minor is offered, and the
+      # app's "Update NepFleet" takes it. :latest follows its digest as before.
+      neptide.track: "patch"
       # Only bind mounts, and /srv/nepfleet also holds every stack's data:
       # never roll that back together with NepFleet.
       neptide.snapshot: "false"

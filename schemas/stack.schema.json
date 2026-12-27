@@ -263,6 +263,91 @@
           "minLength": 1,
           "type": "string"
         },
+        "tasks": {
+          "description": "Tasks are commands run in the stack's services on a schedule (docs/tasks.md).",
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "at": {
+                "description": "At runs it daily at this time (\"03:00\"), on Days when given.",
+                "type": [
+                  "string",
+                  "number",
+                  "boolean"
+                ]
+              },
+              "command": {
+                "description": "Command runs as it is, without a shell: [\"php\", \"occ\", \"files:scan\", \"--all\"]. For a shell, say so: [\"sh\", \"-c\", \"…\"].",
+                "items": {
+                  "type": [
+                    "string",
+                    "number",
+                    "boolean"
+                  ]
+                },
+                "type": [
+                  "array",
+                  "null"
+                ]
+              },
+              "days": {
+                "items": {
+                  "type": [
+                    "string",
+                    "number",
+                    "boolean"
+                  ]
+                },
+                "type": [
+                  "array",
+                  "null"
+                ]
+              },
+              "every": {
+                "description": "Every runs it this long after the last run (\"6h\"), instead of At.",
+                "type": [
+                  "string",
+                  "number",
+                  "boolean"
+                ]
+              },
+              "name": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "service": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "timeout": {
+                "description": "Timeout stops a run that takes longer (\"1h\" by default).",
+                "type": [
+                  "string",
+                  "number",
+                  "boolean"
+                ]
+              },
+              "timezone": {
+                "description": "Timezone of At, an IANA name; empty means the host's.",
+                "type": [
+                  "string",
+                  "number",
+                  "boolean"
+                ]
+              }
+            },
+            "required": [
+              "command",
+              "name",
+              "service"
+            ],
+            "type": "object"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
         "template": {
           "additionalProperties": false,
           "description": "TemplateRef selects a template from a source.",

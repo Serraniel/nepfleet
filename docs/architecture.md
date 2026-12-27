@@ -1,19 +1,17 @@
 # Architecture
 
 ```
-            ┌───────────── nepfleet-ui (static SPA, optional) ─────────────┐
-            │      talks to any number of backends over HTTPS              │
-            └──────────────┬───────────────────────────────┬───────────────┘
-                           │                               │
-                 ┌─────────▼─────────┐           ┌─────────▼─────────┐
-   fleet repo ──►│ nepfleet server   │           │ nepfleet server   │◄── fleet repo
-   (git)         │  (home backend)   │◄─ link ──►│  (cloud backend)  │    (git)
-                 └──┬─────────────┬──┘ WireGuard └──┬─────────────┬──┘
-              mTLS  │             │                 │             │
-             ┌──────▼───┐   ┌─────▼────┐      ┌─────▼────┐  ┌─────▼────┐
-             │  agent   │   │  agent   │      │  agent   │  │  agent   │
-             │  host A  │   │  host B  │      │ swarm n1 │  │ swarm n2 │
-             └──────────┘   └──────────┘      └──────────┘  └──────────┘
+   ┌──────── nepfleet-ui: web app, or desktop app with the control daemon ────────┐
+   │  web: HTTPS to each server's API · desktop: SSH to each machine, its API     │
+   │  through an SSH tunnel                                                       │
+   └──────────────┬──────────────────────────────────────┬────────────────────────┘
+                  │                                      │
+        ┌─────────▼─────────┐                  ┌─────────▼─────────┐
+        │ nepfleet serve    │                  │ nepfleet serve    │
+        │ host A (Compose)  │                  │ swarm manager     │
+        │ its own stacks    │                  │ the swarm's stacks│
+        └─────────▲─────────┘                  └─────────▲─────────┘
+                  └──────────── fleet repository (git) ──┘
 ```
 
 ## Components
@@ -22,11 +20,13 @@ The `nepfleet` binary runs in three roles.
 
 | Role | Runs on | Does |
 |---|---|---|
-| **CLI** | Your machine or CI | `init`, `plan`, `apply`, `rollback`, `import`, `template validate` |
-| **server** | One host per backend | Owns the fleet repository, reconciles it with the hosts and serves the optional API |
-| **agent** | Every managed host | Talks to the local Docker Engine and runs `docker compose` / `docker stack`. Optionally manages host OS updates. |
+| **CLI** | Your machine, a host, or CI | `init`, `plan`, `apply`, `rollback`, `import`, `template validate`, `remote`, `host` |
+| **server** (`nepfleet serve`) | Each host that runs stacks | Syncs the fleet repository, reconciles the stacks whose `target` is this host (or `local`) with its Docker, and serves the optional API |
+| **control daemon** | Your desktop, with the desktop app | Reaches your machines over SSH: checks them, sets them up, updates them, and keeps tunnels to their APIs ([remote machines](remote.md)) |
 
-A *backend* is one server plus its agents. On a single host, server and agent run in the same process.
+A *backend* is one server. Several hosts share one fleet repository, and each one's server applies only its own stacks.
+
+**Planned:** one server managing several hosts through agents that dial it over mTLS (certificates from a built-in CA, a one-time join token to enrol), and backends linked to each other over WireGuard. Neither is built yet. Today every host runs its own server.
 
 ## Reconcile loop
 
@@ -40,9 +40,10 @@ Rollback is the same path: choose an older commit for one stack, then plan and a
 
 ## Connectivity
 
-- **Agents dial the server** over mTLS with certificates from the server's built-in CA. Agents behind NAT need no open ports. Enrolment uses a one-time join token.
-- **Backends link to each other** over WireGuard, for example home ↔ cloud. Links are declared in `tunnels/` in the fleet repository.
-- **Exposing a home service publicly** uses frp: `frps` on a cloud host, `frpc` at home, tunnelled through the WireGuard link. Caddy on the cloud side terminates TLS.
+- **The desktop app** reaches each machine with your SSH keys, through its control daemon. A server's API stays on the machine's loopback, and the daemon tunnels to it over SSH, so no port opens ([remote machines](remote.md)).
+- **The web app** talks to a server's API over HTTPS ([API](api.md#tls)).
+- **Exposing a home service publicly** uses frp: `nepfleet enable tunnel-server` (`frps`) on a public host behind Caddy, and `nepfleet enable tunnel` (`frpc`) at home.
+- **Planned:** WireGuard links between backends (home ↔ cloud), declared in `tunnels/` of the fleet repository, with frp running through them. `nepfleet init` already makes the folder, and nothing reads it yet.
 
 ## System stacks
 

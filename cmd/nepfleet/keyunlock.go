@@ -112,6 +112,16 @@ func probeUnlocking(ctx context.Context, ssh remote.SSH, t remote.Target, stdout
 	return r, stop, err
 }
 
+// daemonAgent is the socket of the control daemon's own SSH agent while it
+// answers, or "" (no daemon, or it uses the session's agent).
+func daemonAgent() string {
+	sock := filepath.Join(controlDir(), "ssh-agent.sock")
+	if remote.AgentReachable(sock) {
+		return sock
+	}
+	return ""
+}
+
 // cmdKeyUnlock: nepfleet key unlock [key...] adds SSH keys with a passphrase to
 // the SSH agent, for the app's daemon and other programs using that agent.
 func cmdKeyUnlock(args []string, stdout, stderr io.Writer) error {
@@ -120,7 +130,12 @@ func cmdKeyUnlock(args []string, stdout, stderr io.Writer) error {
 	if err := fs.Parse(args[1:]); err != nil {
 		return err
 	}
-	if !remote.AgentReachable(os.Getenv("SSH_AUTH_SOCK")) {
+	// The control daemon's own agent first: that's the one its tunnels use,
+	// and the one its log asks to unlock a key for.
+	if own := daemonAgent(); own != "" {
+		_ = os.Setenv("SSH_AUTH_SOCK", own)
+		fmt.Fprintln(stdout, "Unlocking into the NepFleet daemon's SSH agent.")
+	} else if !remote.AgentReachable(os.Getenv("SSH_AUTH_SOCK")) {
 		return errors.New("no SSH agent runs here: the NepFleet app's daemon starts its own, and unlocks keys from the app; or start one with eval \"$(ssh-agent)\"")
 	}
 	keys := fs.Args()

@@ -37,6 +37,10 @@ The certificate is public, but the address should only be known on your LAN. Two
 - **Local DNS records (recommended):** in AdGuard Home, Pi-hole or your router, point `*.home.example.org` (or each name) at the host's LAN address, for example `192.168.1.20`. Devices that use that DNS server reach the service directly, and no DNS record publishes your network. Certificates are public, though: see the wildcard above.
 - **Split DNS / public record to a private address:** an `A` record `*.home.example.org → 192.168.1.20` in the public zone also works, because the address is only reachable inside your LAN. It does publish your internal address, and some routers block private answers ("DNS rebinding protection"), so allow the domain there.
 
+## Without a domain
+
+Names under `.home.arpa` (reserved for home networks), `.local` or `.localhost` work without a domain or a DNS provider. Caddy gives them certificates from its own CA. They aren't trusted anywhere until you install Caddy's root certificate on your devices, so browsers warn until then. The root is in the `caddy` stack's data volume, at `/data/caddy/pki/authorities/local/root.crt` in the container. Uptime Kuma doesn't trust it either, so NepFleet has Kuma's monitors of these names skip the certificate check: they still check that the app answers. Make the names resolve as above, for example `*.home.arpa → 192.168.1.20` in your local DNS. Avoid `.local` there: devices also look such names up over mDNS.
+
 ## Check it
 
 - `nepfleet doctor` on the host checks that ports 80 and 443 are free for Caddy.

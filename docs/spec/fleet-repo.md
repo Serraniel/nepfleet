@@ -351,6 +351,17 @@ spec:
   signOn: {mode: integrated}   # integrated | custom (with issuer, clientID) | none
 ```
 
+## Scheduled tasks
+
+`spec.tasks` in `stack.yaml` runs commands in the stack's services on a schedule, daily at a time or every so long. `nepfleet serve` runs them, and a failure notifies. See [scheduled tasks](../tasks.md).
+
+```yaml
+spec:
+  tasks:
+    - {name: files-scan, service: app, command: ["php", "occ", "files:scan", "--all"], at: "03:00"}
+    - {name: cleanup, service: app, command: ["sh", "-c", "…"], every: 6h, timeout: 10m}
+```
+
 ## Rules
 
 - NepFleet commits only what it owns, such as `lock.yaml`, rendered output and imported stacks. Each commit message says why the change was made.

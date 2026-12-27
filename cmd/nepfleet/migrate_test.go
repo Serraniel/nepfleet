@@ -39,7 +39,7 @@ func migratePrepared(t *testing.T, installed, version string, ms ...template.Mig
 
 func TestPlanMigration(t *testing.T) {
 	step := template.Step{Name: "dump", Service: "db", Run: []string{"x"}}
-	m := template.Migration{From: ">=1.0.0 <2.0.0", To: "2.0.0", Backup: "required", Rollback: "restore", Steps: []template.Step{step, {Deploy: true}}}
+	m := template.Migration{From: ">=1.0.0 <2.0.0", To: "2.0.0", Backup: "required", Rollback: "restore", Steps: []template.Step{step, {Deploy: true, Timeout: "30m"}}}
 
 	pr := migratePrepared(t, "1.0.0", "2.0.0", m)
 	(&env{}).planMigration(pr)
@@ -51,7 +51,7 @@ func TestPlanMigration(t *testing.T) {
 	}
 	var b bytes.Buffer
 	printMigration(&b, pr.plan)
-	if !strings.Contains(b.String(), "1.0.0 → 2.0.0") || !strings.Contains(b.String(), "dump (in db)") {
+	if !strings.Contains(b.String(), "1.0.0 → 2.0.0") || !strings.Contains(b.String(), "dump (in db)") || !strings.Contains(b.String(), "start the new version, may take up to 30m") {
 		t.Errorf("%s", b.String())
 	}
 

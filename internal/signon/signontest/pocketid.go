@@ -28,6 +28,9 @@ type PocketID struct {
 	APIKey string
 	// AutoSecret: Pocket ID's "create a client secret automatically".
 	AutoSecret bool
+	// V3: the admin API of Pocket ID 3 (/api/admin/clients, notes instead
+	// of description, PATCH, problem details), and no /api/oidc/clients.
+	V3 bool
 
 	mu sync.Mutex
 	// Clients are the stored clients as JSON objects, by ID.
@@ -76,25 +79,65 @@ func (p *PocketID) serve(w http.ResponseWriter, r *http.Request) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.Requests[r.Method+" "+r.URL.Path]++
+	fail := func(w http.ResponseWriter, status int, msg string) {
+		if p.V3 {
+			w.Header().Set("Content-Type", "application/problem+json")
+			w.WriteHeader(status)
+			_ = json.NewEncoder(w).Encode(map[string]any{"status": status, "detail": msg})
+			return
+		}
+		reply(w, status, map[string]string{"error": msg})
+	}
 	if r.Header.Get("X-API-Key") != p.APIKey {
 		fail(w, http.StatusUnauthorized, "invalid API key")
 		return
 	}
-	rest, ok := strings.CutPrefix(r.URL.Path, "/api/oidc/clients")
+	prefix := "/api/oidc/clients"
+	if p.V3 {
+		prefix = "/api/admin/clients"
+	}
+	rest, ok := strings.CutPrefix(r.URL.Path, prefix)
 	if !ok {
 		fail(w, http.StatusNotFound, "no route")
 		return
 	}
 	parts := strings.Split(strings.Trim(rest, "/"), "/")
 	var body map[string]any
-	if r.Body != nil && (r.Method == http.MethodPost || r.Method == http.MethodPut) {
+	if r.Body != nil && (r.Method == http.MethodPost || r.Method == http.MethodPut || r.Method == http.MethodPatch) {
 		if r.Header.Get("Content-Type") != "application/json" {
 			fail(w, http.StatusBadRequest, "request Content-Type is not JSON")
 			return
 		}
 		_ = json.NewDecoder(r.Body).Decode(&body)
 	}
+	if p.V3 {
+		// Huma refuses fields it doesn't know.
+		for k := range body {
+			switch k {
+			case "id", "name", "callbackURLs", "logoutCallbackURLs", "notes", "isPublic", "pkceEnabled", "skipConsent", "isGroupRestricted", "secret", "expiresAt":
+			default:
+				fail(w, http.StatusUnprocessableEntity, "unexpected property "+k)
+				return
+			}
+		}
+	}
 	switch {
+	case p.V3 && rest == "" && r.Method == http.MethodGet:
+		list := []map[string]any{}
+		for _, c := range p.Clients {
+			list = append(list, c)
+		}
+		reply(w, http.StatusOK, map[string]any{"data": list})
+	case p.V3 && len(parts) == 1 && r.Method == http.MethodPatch:
+		c, ok := p.Clients[parts[0]]
+		if !ok {
+			fail(w, http.StatusNotFound, "client not found")
+			return
+		}
+		for k, v := range body {
+			c[k] = v
+		}
+		reply(w, http.StatusOK, c)
 	case rest == "" && r.Method == http.MethodPost:
 		id, _ := body["id"].(string)
 		if _, dup := p.Clients[id]; dup || id == "" {
@@ -170,8 +213,4 @@ func reply(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(v)
-}
-
-func fail(w http.ResponseWriter, status int, msg string) {
-	reply(w, status, map[string]string{"error": msg})
 }

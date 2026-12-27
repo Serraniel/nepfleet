@@ -5,6 +5,7 @@ package template
 import (
 	"strings"
 	"testing"
+	"time"
 )
 
 func mig(from, to string) Migration { return Migration{From: from, To: to} }
@@ -102,6 +103,23 @@ func TestCheckMigration(t *testing.T) {
 	good := Migration{From: ">=1.0.0", To: "2.0.0", Steps: []Step{run, dep, run}}
 	if bad := checkMigration(good); len(bad) != 0 {
 		t.Errorf("%v", bad)
+	}
+	slow := Step{Deploy: true, Wait: "healthy", Timeout: "30m"}
+	slowRun := Step{Service: "db", Run: []string{"x"}, Timeout: "1h30m"}
+	if bad := checkMigration(Migration{From: ">=1.0.0", Steps: []Step{slowRun, slow}}); len(bad) != 0 {
+		t.Errorf("timeouts: %v", bad)
+	}
+	if got := slow.StepTimeout(); got != 30*time.Minute {
+		t.Errorf("StepTimeout: %v", got)
+	}
+	if got := (Step{}).StepTimeout(); got != 0 {
+		t.Errorf("no timeout: %v", got)
+	}
+	for _, bad := range []string{"30", "-5m", "0s", "25h", "soon"} {
+		m := Migration{From: "=1.0.0", Steps: []Step{{Deploy: true, Timeout: bad}}}
+		if len(checkMigration(m)) == 0 {
+			t.Errorf("timeout %q must be refused", bad)
+		}
 	}
 	for name, m := range map[string]Migration{
 		"bad range":   {From: "soon", Steps: []Step{run}},

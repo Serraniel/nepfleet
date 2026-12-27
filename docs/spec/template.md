@@ -202,6 +202,8 @@ Inside the compose file and `files/`, you can use the following variables:
 
 A `generate` entry of `kind: notify-token` is an API token of scope `notify` for the stack (it sends alerts and reads nothing). NepFleet registers it when the stack is applied, named `stack:<stack>/<NAME>`, so it's listed on Access and can be revoked there. It lasts a year. The first apply in its last two months makes a new one and retires the old, as does an apply after it was revoked.
 
+`kind: metrics-token` is the same for scope `metrics`: it reads `GET /metrics` and nothing else, for a Prometheus that scrapes NepFleet (`authorization: {credentials: …}` in its scrape config, rendered from a file template). Since 0.4.0, like notify-token.
+
 A `generate` entry of `kind: bcrypt` is the bcrypt hash of another value, `from`: an input, or a generated value listed above it. It is for apps that take a password hash, such as an htpasswd line or a users file: generate the password as a secret, and its hash next to it (`{name: ADMIN_PASSWORD_HASH, kind: bcrypt, from: ADMIN_PASSWORD}`). It is stored like the others, so files rendered from it stay the same, and made again only when `from` changes. A hash contains `$`; that is fine both in files and as `${NAME}` in `compose.yaml`, as `.env` holds it single-quoted, which Compose takes literally (write no hash into `compose.yaml` itself).
 
 Tools that notify through shoutrrr URLs can send to NepFleet, whose channels then deliver (deduplicated and routed like its own events): `generic://${NEPFLEET_API_HOST}/api/v1/alerts?disabletls=yes&template=json&@Authorization=Bearer%20${NOTIFY_TOKEN}`, with `NOTIFY_TOKEN` a notify-token. The alert's title and message become its rule and detail, and the token names the stack as its source.
@@ -228,6 +230,8 @@ labels:
 ```
 
 Write labels on the service as usual. In swarm mode, NepFleet moves them to `deploy.labels`, where Caddy, AutoKuma, Homepage and Prometheus look for them.
+
+**Names without a public certificate:** Caddy certifies IP addresses, `localhost` and names under `.localhost`, `.local` and `.home.arpa` from its own CA, which Uptime Kuma doesn't trust. A monitor of an `https://` URL on such a name would then stay down while the app works. So NepFleet adds `kuma.<id>.http.ignore_tls: "true"` to it. The monitor still checks that the app answers, but not its certificate. A monitor that sets `ignore_tls` itself is left as it is. For stacks already running on such a name, the first apply with this shows the new label in the plan and recreates the service once.
 
 ### Metrics
 
@@ -285,6 +289,7 @@ migrations:
       - name: switch images
         deploy: true            # apply the new compose file
         wait: healthy
+        timeout: 30m            # optional: how long the step may take (NepFleet 0.4.0)
       - name: restore
         service: db
         run: [sh, -c, "psql -U postgres -d app -v ON_ERROR_STOP=1 -f /var/lib/postgresql/data/dump.sql"]
@@ -299,6 +304,7 @@ How an upgrade runs:
 - **Where it starts:** each apply records the template version in the stack's manifest. A stack last applied before versions were recorded has no starting point: that apply runs no migration and records the version, and if the template has migrations, it asks you to confirm that none is needed.
 - **When one is needed:** every migration whose `from` matches on the way to the new version has to run. An upgrade is refused if a migration lies on the way that the stack's version can't reach, or if it goes to another major version with no migrations leading to it. A breaking change takes a new major version, also below 1.0 (0.x → 1.0, 1.x → 2.0): a minor version adds features and needs no migration. Other upgrades just apply. Going to an older version runs no steps and asks for confirmation, as the data stays as the newer version left it; a rollback works this way, with `nepfleet rollback --confirm` where nothing can ask. Upgrading again runs the migrations again, so restore a backup when going back past one.
 - **Order:** the data is snapshotted, the old version starts again and passes its health checks, the steps before `deploy: true` run in it, the new version starts and passes its health gate, and the remaining steps run in it. Without a deploy step, the new version starts last.
+- **Time:** the new version's health gate waits as long as the apply's `--wait` (3 minutes by default). A step's `timeout`, a Go duration up to 24h such as `30m`, gives it more time when it needs it: on the deploy step, the health wait is the longer of `--wait` and `timeout`, as for a database that loads a dump while it starts. On a run step, it bounds the command, which otherwise has no limit. The plan shows it next to the step. It needs `spec.requires.nepfleet: ">=0.4.0"`.
 - **Confirmation:** the plan lists the steps, and it counts as destructive: you confirm by typing the stack's name, or with `--confirm`.
 - **On failure:** `rollback: restore` restores the snapshot and the previous version. `rollback: revert` starts the previous version and keeps the data as it is. Volumes kept out of snapshots (`snapshot: false`, `snapshotExclude`) aren't restored, so a migration shouldn't change them.
 - **Interrupted:** if NepFleet is killed mid-migration, nothing finishes the rollback, and the next apply sees the old version and runs the migration again. Look at the stack before applying.

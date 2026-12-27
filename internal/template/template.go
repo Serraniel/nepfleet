@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"go.yaml.in/yaml/v3"
 )
@@ -196,6 +197,21 @@ func (s *Spec) HelpText(in Input, values map[string]string) string {
 // KindNotifyToken generates an API token of scope notify for the stack.
 const KindNotifyToken = "notify-token"
 
+// KindMetricsToken generates an API token of scope metrics for the stack.
+const KindMetricsToken = "metrics-token"
+
+// TokenScope is the API scope of a generated token kind, or "" for kinds
+// that aren't tokens.
+func TokenScope(kind string) string {
+	switch kind {
+	case KindNotifyToken:
+		return "notify"
+	case KindMetricsToken:
+		return "metrics"
+	}
+	return ""
+}
+
 // KindBcrypt generates the bcrypt hash of another value (From).
 const KindBcrypt = "bcrypt"
 
@@ -204,11 +220,12 @@ type Generate struct {
 	Name string `yaml:"name" schema:"required;pattern=^[A-Z][A-Z0-9_]*$" json:"name,omitempty"`
 	// Kind secret is random text of Length; notify-token is an API token of
 	// scope notify, which NepFleet registers when the stack is applied and
-	// renews before it expires. It needs no length or encoding. bcrypt is
+	// renews before it expires, and metrics-token one of scope metrics (it
+	// reads only GET /metrics). They need no length or encoding. bcrypt is
 	// the hash of From (a generated value above it, or an input), for apps
 	// that take a password hash (htpasswd, users files); it's made again only
 	// when From changes.
-	Kind     string `yaml:"kind" schema:"required;enum=secret|notify-token|bcrypt" json:"kind,omitempty"`
+	Kind     string `yaml:"kind" schema:"required;enum=secret|notify-token|metrics-token|bcrypt" json:"kind,omitempty"`
 	Length   int    `yaml:"length" schema:"minimum=16;maximum=256" json:"length,omitempty"`
 	Encoding string `yaml:"encoding" schema:"enum=base64url|hex|alnum" json:"encoding,omitempty"`
 	From     string `yaml:"from" schema:"pattern=^[A-Z][A-Z0-9_]*$" json:"from,omitempty"`
@@ -252,6 +269,22 @@ type Step struct {
 	Run     []string `yaml:"run"`
 	Deploy  bool     `yaml:"deploy"`
 	Wait    string   `yaml:"wait"` // healthy
+	// Timeout is how long the step may take, as a Go duration (30m): a
+	// deploy step's health wait, when longer than the apply's --wait, or an
+	// upper bound on a run step.
+	Timeout string `yaml:"timeout"`
+}
+
+// MaxStepTimeout bounds a migration step's timeout.
+const MaxStepTimeout = 24 * time.Hour
+
+// StepTimeout is the step's timeout, 0 without one. Validate has checked it.
+func (s Step) StepTimeout() time.Duration {
+	d, err := time.ParseDuration(s.Timeout)
+	if err != nil || d <= 0 {
+		return 0
+	}
+	return min(d, MaxStepTimeout)
 }
 
 var (
@@ -265,7 +298,7 @@ var (
 	encodings     = []string{"", "base64url", "hex", "alnum"}
 	tracks        = []string{"patch", "minor", "major"}
 	tiers         = []string{"system", "app"}
-	generateKinds = []string{"secret", KindNotifyToken, KindBcrypt}
+	generateKinds = []string{"secret", KindNotifyToken, KindMetricsToken, KindBcrypt}
 	backups       = []string{"required", "recommended", "none"}
 	rollbacks     = []string{"restore", "revert"}
 )
@@ -378,13 +411,13 @@ func (t *Template) Validate() error {
 		from := declared[g.From] && !slices.Contains(Builtins, g.From)
 		declare("spec.generate", g.Name)
 		if !slices.Contains(generateKinds, g.Kind) {
-			bad("spec.generate %q: kind must be secret, notify-token or bcrypt", g.Name)
+			bad("spec.generate %q: kind must be secret, notify-token, metrics-token or bcrypt", g.Name)
 		}
 		if g.Kind != KindBcrypt && g.From != "" {
 			bad("spec.generate %q: only a bcrypt hash has from", g.Name)
 		}
 		switch g.Kind {
-		case KindNotifyToken, KindBcrypt:
+		case KindNotifyToken, KindMetricsToken, KindBcrypt:
 			if g.Length != 0 || g.Encoding != "" {
 				bad("spec.generate %q: a %s has no length or encoding", g.Name, g.Kind)
 			}

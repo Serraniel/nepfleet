@@ -319,6 +319,14 @@ func TestNotifyTokenValidation(t *testing.T) {
 	if err := tpl.Validate(); err == nil || !strings.Contains(err.Error(), "no length or encoding") {
 		t.Errorf("a notify-token with a length: %v", err)
 	}
+	tpl.Spec.Generate = append(base, Generate{Name: "SCRAPE", Kind: KindMetricsToken})
+	if err := tpl.Validate(); err != nil {
+		t.Errorf("a metrics-token without length rejected: %v", err)
+	}
+	tpl.Spec.Generate = append(base, Generate{Name: "SCRAPE", Kind: KindMetricsToken, Encoding: "hex"})
+	if err := tpl.Validate(); err == nil || !strings.Contains(err.Error(), "no length or encoding") {
+		t.Errorf("a metrics-token with an encoding: %v", err)
+	}
 	tpl.Spec.Generate = append(base, Generate{Name: "PW", Kind: "secret"})
 	if err := tpl.Validate(); err == nil || !strings.Contains(err.Error(), "length") {
 		t.Errorf("a secret without a length: %v", err)

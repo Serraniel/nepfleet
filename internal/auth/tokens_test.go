@@ -110,3 +110,32 @@ func TestNotifyScope(t *testing.T) {
 		t.Error(err)
 	}
 }
+
+func TestMetricsScope(t *testing.T) {
+	metrics, notify, read, admin := Token{Scope: ScopeMetrics}, Token{Scope: ScopeNotify}, Token{Scope: ScopeRead}, Token{Scope: ScopeAdmin}
+	limited := Token{Scope: ScopeRead, Stacks: []string{"web"}}
+	for _, c := range []struct {
+		t            Token
+		scope, stack string
+		want         bool
+	}{
+		{metrics, ScopeMetrics, "", true}, {metrics, ScopeMetrics, "db", true},
+		{read, ScopeMetrics, "db", true}, {admin, ScopeMetrics, "", true},
+		{limited, ScopeMetrics, "", true}, {limited, ScopeMetrics, "web", true}, {limited, ScopeMetrics, "db", false},
+		{notify, ScopeMetrics, "", false}, {Token{Scope: "bogus"}, ScopeMetrics, "", false},
+		// It reads nothing but metrics.
+		{metrics, ScopeRead, "", false}, {metrics, ScopeRead, "web", false}, {metrics, ScopeNotify, "", false},
+		{metrics, ScopeApply, "", false}, {metrics, ScopeAdmin, "", false},
+	} {
+		if got := c.t.Allows(c.scope, c.stack); got != c.want {
+			t.Errorf("%s token %v for %s on %q: %v", c.t.Scope, c.t.Stacks, c.scope, c.stack, got)
+		}
+	}
+	s := &Store{Dir: t.TempDir()}
+	if _, _, err := s.Create("prometheus", ScopeMetrics, []string{"web"}, time.Hour); err == nil {
+		t.Error("a metrics token limited to stacks must be refused")
+	}
+	if _, _, err := s.Create("prometheus", ScopeMetrics, nil, time.Hour); err != nil {
+		t.Error(err)
+	}
+}

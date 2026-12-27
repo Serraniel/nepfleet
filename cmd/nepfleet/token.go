@@ -22,7 +22,7 @@ func tokenStore(stateDir string) *auth.Store {
 
 // cmdToken: nepfleet token create|list|revoke
 func cmdToken(args []string, stdout, stderr io.Writer) error {
-	usage := errors.New("usage: nepfleet token create --name NAME --scope read|apply|edit|admin|notify [--stack a,b] [--expires 90d] | token list | token revoke <id>")
+	usage := errors.New("usage: nepfleet token create --name NAME --scope read|apply|edit|admin|notify|metrics [--stack a,b] [--expires 90d] | token list | token revoke <id>")
 	if len(args) == 0 {
 		return usage
 	}

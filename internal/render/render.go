@@ -208,6 +208,9 @@ func Render(in Input) (*Output, error) {
 	if compose, err = WithKumaTag(compose, in.HostName, in.Stack.Metadata.Name); err != nil {
 		return nil, fmt.Errorf("compose file: %w", err)
 	}
+	if compose, err = WithKumaInternalCA(compose, env); err != nil {
+		return nil, fmt.Errorf("compose file: %w", err)
+	}
 	if l := fleet.EffectiveLogging(in.Fleet, in.Stack); l != nil {
 		if compose, err = WithLogging(compose, l); err != nil {
 			return nil, fmt.Errorf("compose file: %w", err)
@@ -373,8 +376,8 @@ func values(in Input, env map[string]string, out *Output) error {
 				return err
 			}
 			out.Generated[g.Name] = v
-			if g.Kind == template.KindNotifyToken {
-				out.Tokens[g.Name] = "notify"
+			if scope := template.TokenScope(g.Kind); scope != "" {
+				out.Tokens[g.Name] = scope
 			}
 		}
 		env[g.Name] = v
