@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Serraniel/neptide/pkg/kuma"
 
@@ -137,15 +138,24 @@ func TestKumaDown(t *testing.T) {
 		}
 	}))
 	defer srv.Close()
-	down, err := kumaDown(context.Background(), srv.URL+"/", "status")
+	now := time.Date(2026, 12, 27, 4, 7, 0, 0, time.UTC)
+	down, err := kumaDown(context.Background(), srv.URL+"/", "status", now)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(down) != 2 || down[1] != "m5" || !strings.Contains(down[5], "see the monitor") {
 		t.Errorf("%v", down)
 	}
-	if down, err := kumaDown(context.Background(), srv.URL, "gone"); err != nil || down != nil {
+	if down, err := kumaDown(context.Background(), srv.URL, "gone", now); err != nil || down != nil {
 		t.Errorf("no page: %v %v", down, err)
+	}
+	// Paused since: a minute apart, the last a day ago, so no finding.
+	if down, err := kumaDown(context.Background(), srv.URL, "status", now.Add(24*time.Hour)); err != nil || len(down) != 0 {
+		t.Errorf("paused: %v %v", down, err)
+	}
+	// From the target: one line, no escapes, cut short.
+	if m := kumaMsg("bad\x1b[31m\r\nline " + strings.Repeat("x", 300)); strings.ContainsAny(m, "\x1b\r\n") || len([]rune(m)) != 201 || !strings.HasPrefix(m, "bad [31m line x") {
+		t.Errorf("msg: %q", m)
 	}
 
 	// Newest last after sorting, whatever order Kuma sends them in.
@@ -153,7 +163,7 @@ func TestKumaDown(t *testing.T) {
 		{Status: 0, Time: "2026-12-27 04:05:00.000"}, {Status: 1, Time: "2026-12-27 04:06:00.000"},
 		{Status: 0, Time: "2026-12-27 04:01:00.000"}, {Status: 0, Time: "2026-12-27 04:02:00.000"},
 		{Status: 0, Time: "2026-12-27 04:03:00.000"}, {Status: 0, Time: "2026-12-27 04:04:00.000"}}}
-	if d := downMonitors(shuffled); len(d) != 0 {
+	if d := downMonitors(shuffled, now); len(d) != 0 {
 		t.Errorf("up last: %v", d)
 	}
 }

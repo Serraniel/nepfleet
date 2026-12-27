@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/Serraniel/neptide/pkg/kuma"
 
@@ -226,7 +227,7 @@ func askKuma(ctx context.Context, e *env, r deploy.Runner, s *fleet.Stack) (map[
 	}
 	k := kumas[i]
 	base := k.URL
-	c, err := kuma.Login(ctx, base, k.Username, k.password, nil)
+	c, err := kuma.Login(ctx, base, k.Username, k.password, kumaHTTP)
 	var dns *net.DNSError
 	if errors.As(err, &dns) {
 		// Its name only resolves for containers on its network. From the host
@@ -241,7 +242,7 @@ func askKuma(ctx context.Context, e *env, r deploy.Runner, s *fleet.Stack) (map[
 		}
 		for _, ip := range strings.Fields(string(raw)) {
 			base = "http://" + net.JoinHostPort(ip, "3001")
-			if c, err = kuma.Login(ctx, base, k.Username, k.password, nil); err == nil {
+			if c, err = kuma.Login(ctx, base, k.Username, k.password, kumaHTTP); err == nil {
 				break
 			}
 		}
@@ -267,9 +268,9 @@ func askKuma(ctx context.Context, e *env, r deploy.Runner, s *fleet.Stack) (map[
 		}
 		// What its checks found, for the monitors on the page: the page's
 		// own heartbeats, which need no login.
-		if down, err = kumaDown(ctx, base, slug); err != nil {
-			return nil, fmt.Errorf("its monitors' last checks: %w", err)
-		}
+		// Without them (a slow Kuma, another response shape), the other
+		// checks still count: nothing is reported as down.
+		down, _ = kumaDown(ctx, base, slug, time.Now())
 	}
 	return onStatusPage(monitors, slug, listed, down), nil
 }
@@ -299,14 +300,18 @@ func onStatusPage(monitors []kuma.Monitor, slug string, listed []int, down map[i
 // as down: a single failure, or one while it starts, is no finding.
 const kumaDownChecks = 5
 
+// kumaHTTP is the one client for a Kuma: its login and its status page go
+// the same way.
+var kumaHTTP = &http.Client{Timeout: 15 * time.Second}
+
 // kumaDown reads a status page's heartbeats: the monitors whose last
 // kumaDownChecks checks all failed, with the last one's message.
-func kumaDown(ctx context.Context, base, slug string) (map[int]string, error) {
+func kumaDown(ctx context.Context, base, slug string, now time.Time) (map[int]string, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimSuffix(base, "/")+"/api/status-page/heartbeat/"+url.PathEscape(slug), nil)
 	if err != nil {
 		return nil, err
 	}
-	res, err := (&http.Client{Timeout: 15 * time.Second}).Do(req)
+	res, err := kumaHTTP.Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -322,7 +327,39 @@ func kumaDown(ctx context.Context, base, slug string) (map[int]string, error) {
 	if err := json.NewDecoder(io.LimitReader(res.Body, 8<<20)).Decode(&page); err != nil {
 		return nil, err
 	}
-	return downMonitors(page.HeartbeatList), nil
+	return downMonitors(page.HeartbeatList, now), nil
+}
+
+// kumaTime is how Kuma writes a beat's time, in UTC.
+const kumaTime = "2006-01-02 15:04:05.000"
+
+// kumaStale: the newest of the beats (sorted) is older than three of their
+// intervals and some slack, so the monitor stopped checking (paused):
+// its last failures say nothing about now.
+func kumaStale(beats []kumaBeat, now time.Time) bool {
+	first, err1 := time.Parse(kumaTime, beats[0].Time)
+	last, err2 := time.Parse(kumaTime, beats[len(beats)-1].Time)
+	if err1 != nil || err2 != nil {
+		return false // can't tell: report what the beats say
+	}
+	every := last.Sub(first) / time.Duration(len(beats)-1)
+	return now.Sub(last) > 3*every+10*time.Minute
+}
+
+// kumaMsg is a beat's message fit for a finding: it comes from the
+// monitored target (an error page, say), so no control characters, one
+// line, and short.
+func kumaMsg(s string) string {
+	s = strings.Join(strings.Fields(strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return ' '
+		}
+		return r
+	}, s)), " ")
+	if r := []rune(s); len(r) > 200 {
+		s = string(r[:200]) + "…"
+	}
+	return s
 }
 
 type kumaBeat struct {
@@ -331,7 +368,7 @@ type kumaBeat struct {
 	Msg    string `json:"msg"`
 }
 
-func downMonitors(beats map[string][]kumaBeat) map[int]string {
+func downMonitors(beats map[string][]kumaBeat, now time.Time) map[int]string {
 	down := map[int]string{}
 	for key, hb := range beats {
 		id, err := strconv.Atoi(key)
@@ -342,12 +379,12 @@ func downMonitors(beats map[string][]kumaBeat) map[int]string {
 		// "2006-01-02 15:04:05.000" in UTC sorts as text.
 		slices.SortFunc(hb, func(a, b kumaBeat) int { return strings.Compare(a.Time, b.Time) })
 		last := hb[len(hb)-kumaDownChecks:]
-		if slices.ContainsFunc(last, func(b kumaBeat) bool { return b.Status != 0 }) {
+		if slices.ContainsFunc(last, func(b kumaBeat) bool { return b.Status != 0 }) || kumaStale(last, now) {
 			continue
 		}
 		// The public page often leaves the message out: then the monitor in
 		// Kuma itself says why.
-		why := strings.TrimSpace(last[len(last)-1].Msg)
+		why := kumaMsg(last[len(last)-1].Msg)
 		if why == "" {
 			why = "see the monitor in Uptime Kuma for why"
 		}
