@@ -50,6 +50,8 @@ var (
 	commit  = "unknown"
 )
 
+const initUsage = "usage: nepfleet init [dir]   create a fleet repository in dir (default: here)"
+
 const usage = `nepfleet - manage Linux hosts and Docker deployments from git
 
 Usage:
@@ -142,6 +144,17 @@ func run(args []string, stdout, stderr io.Writer) error {
 		dir := "."
 		if len(args) > 1 {
 			dir = args[1]
+		}
+		// A flag isn't a directory: `init --help` once made one named --help.
+		if strings.HasPrefix(dir, "-") {
+			if dir == "-h" || dir == "-help" || dir == "--help" {
+				fmt.Fprintln(stdout, initUsage)
+				return nil
+			}
+			return fmt.Errorf("init takes no flags (%s)\n%s", dir, initUsage)
+		}
+		if len(args) > 2 {
+			return fmt.Errorf("init takes one directory\n%s", initUsage)
 		}
 		if err := fleet.Init(dir); err != nil {
 			return err
