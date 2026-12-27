@@ -167,6 +167,19 @@ func TestHardeningFindings(t *testing.T) {
 	if got := level(parseSecurity([]byte("docker=1\nlog_driver=local\ndone=1\n")), "docker-logs"); got != LevelOK {
 		t.Errorf("local driver: %q", got)
 	}
+	// Docker's nftables backend has no DOCKER-USER chain to point to.
+	for backend, want := range map[string]string{"nftables": "no DOCKER-USER chain", "iptables+firewalld": "in the DOCKER-USER chain"} {
+		fs := parseSecurity([]byte("docker=1\nfirewall_known=1\nfirewall=firewalld\nfw_backend=" + backend + "\ndone=1\n"))
+		var msg string
+		for _, f := range fs {
+			if f.Check == "firewall-docker" {
+				msg = f.Message
+			}
+		}
+		if !strings.Contains(msg, want) {
+			t.Errorf("%s: %q", backend, msg)
+		}
+	}
 }
 
 func TestSecurityScriptRuns(t *testing.T) {

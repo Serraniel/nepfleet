@@ -166,7 +166,11 @@ func parseSecurityFor(out []byte, managed []string) []Finding {
 	default:
 		add("firewall", LevelOK, strings.Join(active, ", ")+" runs")
 		if first("docker") == "1" {
-			add("firewall-docker", LevelWarn, "Docker's published ports bypass "+strings.Join(active, ", ")+"'s usual rules: filter them in the DOCKER-USER chain")
+			if strings.HasPrefix(first("fw_backend"), "nftables") {
+				add("firewall-docker", LevelWarn, "Docker's published ports bypass "+strings.Join(active, ", ")+"'s usual rules, and with Docker's nftables backend there is no DOCKER-USER chain: filter them in an nftables table of your own that runs before Docker's")
+			} else {
+				add("firewall-docker", LevelWarn, "Docker's published ports bypass "+strings.Join(active, ", ")+"'s usual rules: filter them in the DOCKER-USER chain")
+			}
 		}
 	}
 
@@ -327,6 +331,7 @@ if has docker && docker version >/dev/null 2>&1; then
     docker ps --format '{{.Image}}' 2>/dev/null | grep -q "$c" && kv ban "$c (container)"
   done
   kv log_driver "$(docker info --format '{{.LoggingDriver}}' 2>/dev/null)"
+  kv fw_backend "$(docker info --format '{{if .FirewallBackend}}{{.FirewallBackend.Driver}}{{end}}' 2>/dev/null)"
   if [ -r /etc/docker/daemon.json ]; then
     kv daemon_json 1
     grep -q '"max-size"' /etc/docker/daemon.json && kv log_max_size 1
