@@ -461,6 +461,37 @@ func TestWorkDirSymlinkIsLeftAlone(t *testing.T) {
 	}
 }
 
+// A folder inside the working directory swapped for a symbolic link (a
+// container can, in a bind-mounted folder): removal deletes the link, never
+// what it points to (#436).
+func TestWorkDirLinkInsideIsNotFollowed(t *testing.T) {
+	outside := t.TempDir()
+	if err := os.WriteFile(filepath.Join(outside, "app.conf"), []byte("theirs"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	plant := func() string {
+		dir := filepath.Join(t.TempDir(), "web")
+		if err := os.MkdirAll(dir, 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(outside, filepath.Join(dir, "files")); err != nil {
+			t.Fatal(err)
+		}
+		return dir
+	}
+	_ = cleanWorkDir(plant(), []string{"files/app.conf"})
+	dir := plant()
+	if err := deleteWorkDir(context.Background(), dir, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(dir); err == nil {
+		t.Error("the working directory is still there")
+	}
+	if raw, err := os.ReadFile(filepath.Join(outside, "app.conf")); err != nil || string(raw) != "theirs" { //nolint:gosec // the test's own file
+		t.Errorf("the file outside was touched: %q %v", raw, err)
+	}
+}
+
 func TestWorkFiles(t *testing.T) {
 	dir := t.TempDir()
 	for f, content := range map[string]string{

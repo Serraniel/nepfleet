@@ -881,18 +881,27 @@ func cleanWorkDir(dir string, managed []string) error {
 	} else if err != nil {
 		return err
 	}
+	// Through a root at the directory: a container may have swapped a path in
+	// a bind-mounted folder for a symbolic link, and nothing outside may go.
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return err
+	}
 	var errs []error
 	for _, f := range managed {
-		if err := os.Remove(filepath.Join(dir, f)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		if !filepath.IsLocal(f) {
+			continue
+		}
+		if err := root.Remove(f); err != nil && !errors.Is(err, os.ErrNotExist) {
 			errs = append(errs, err)
 		}
 	}
-	if err := os.RemoveAll(filepath.Join(dir, ".nepfleet")); err != nil {
+	if err := root.RemoveAll(".nepfleet"); err != nil {
 		errs = append(errs, err)
 	}
 	var dirs []string
-	_ = filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
-		if err == nil && d.IsDir() {
+	_ = fs.WalkDir(root.FS(), ".", func(p string, d fs.DirEntry, err error) error {
+		if err == nil && d.IsDir() && p != "." {
 			dirs = append(dirs, p)
 		}
 		return nil
@@ -900,8 +909,10 @@ func cleanWorkDir(dir string, managed []string) error {
 	// Deepest first; a folder that isn't empty stays.
 	slices.SortFunc(dirs, func(a, b string) int { return len(b) - len(a) })
 	for _, d := range dirs {
-		_ = os.Remove(d)
+		_ = root.Remove(d)
 	}
+	_ = root.Close()
+	_ = os.Remove(dir)
 	return errors.Join(errs...)
 }
 
@@ -916,7 +927,7 @@ func deleteWorkDir(ctx context.Context, dir string, log io.Writer) error {
 	if err := notSymlink(dir); err != nil {
 		return err
 	}
-	if err := os.RemoveAll(dir); err == nil {
+	if err := removeAllIn(dir); err == nil {
 		return nil
 	}
 	// --mount, not -v: it never creates a missing source, and a path with a
@@ -925,7 +936,21 @@ func deleteWorkDir(ctx context.Context, dir string, log io.Writer) error {
 		"find", "/w", "-mindepth", "1", "-delete"); err != nil {
 		return err
 	}
-	return os.RemoveAll(dir)
+	return removeAllIn(dir)
+}
+
+// removeAllIn deletes dir with everything in it, through a root at its
+// parent: links inside are deleted, never followed.
+func removeAllIn(dir string) error {
+	root, err := os.OpenRoot(filepath.Dir(dir))
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	defer func() { _ = root.Close() }()
+	return root.RemoveAll(filepath.Base(dir))
 }
 
 // notSymlink refuses a working directory that is a symbolic link: what it
