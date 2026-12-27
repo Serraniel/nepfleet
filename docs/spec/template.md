@@ -229,6 +229,8 @@ labels:
 
 Write labels on the service as usual. In swarm mode, NepFleet moves them to `deploy.labels`, where Caddy, AutoKuma, Homepage and Prometheus look for them.
 
+**Names without a public certificate:** Caddy certifies IP addresses, `localhost` and names under `.localhost`, `.local` and `.home.arpa` from its own CA, which Uptime Kuma doesn't trust. A monitor of an `https://` URL on such a name would then stay down while the app works. So NepFleet adds `kuma.<id>.http.ignore_tls: "true"` to it. The monitor still checks that the app answers, but not its certificate. A monitor that sets `ignore_tls` itself is left as it is.
+
 ### Metrics
 
 With `supports.metrics: true`, the services that expose Prometheus metrics say where to find them:

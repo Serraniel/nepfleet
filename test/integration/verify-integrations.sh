@@ -85,4 +85,37 @@ grep -qF "$want" "$T/out" || { cat "$T/out"; fail "verify doesn't say: $want"; }
 echo "ok   found: $want"
 docker start $page >/dev/null
 clean "once they read labels again"
+
+# A name Caddy certifies from its own CA (.home.arpa): Kuma doesn't trust
+# it, so NepFleet has the monitor skip the certificate check, and it is up.
+# Kuma reaches the name through an alias of Caddy's on the ingress network.
+stack vi-tls '  apply: auto'
+cat > stacks/vi-tls/compose.yaml <<EOF
+services:
+  web:
+    image: nginx:1.29-alpine
+    networks: [ingress]
+    labels:
+      caddy: tls.vi.home.arpa
+      caddy.reverse_proxy: "{{upstreams 80}}"
+      kuma.vi-tls.http.name: TLS probe
+      kuma.vi-tls.http.url: https://tls.vi.home.arpa
+networks: {ingress: {name: $NET, external: true}}
+EOF
+git add -A && git commit -qm "add tls probe"
+apply vi-tls
+[ "$(docker inspect vi-tls-web-1 --format '{{index .Config.Labels "kuma.vi-tls.http.ignore_tls"}}')" = true ] ||
+  fail "no ignore_tls on the .home.arpa monitor"
+docker network disconnect $NET vi-caddy-caddy-1
+docker network connect --alias tls.vi.home.arpa $NET vi-caddy-caddy-1
+up=""
+for _ in $(seq 48); do
+  hb=$(docker run --rm --network $NET curlimages/curl:8.17.0 -fsS http://vi-kuma-uptime-kuma-1:3001/api/status-page/heartbeat/status 2>/dev/null || true)
+  ids=$(docker run --rm --network $NET curlimages/curl:8.17.0 -fsS http://vi-kuma-uptime-kuma-1:3001/api/status-page/status 2>/dev/null || true)
+  id=$(printf '%s' "$ids" | jq -r '.publicGroupList[].monitorList[] | select(.name=="TLS probe") | .id' 2>/dev/null | head -1)
+  if [ -n "$id" ] && [ "$(printf '%s' "$hb" | jq -r --arg id "$id" '.heartbeatList[$id][-1].status // empty' 2>/dev/null)" = 1 ]; then up=1; break; fi
+  sleep 5
+done
+[ -n "$up" ] || { printf '%s\n' "$hb" | head -c 2000; fail "the .home.arpa monitor isn't up"; }
+echo "ok   up: a monitor of a name on Caddy's own CA"
 echo PASS
