@@ -60,14 +60,27 @@ func joinAPINetwork(ctx context.Context, listen string, stderr io.Writer) {
 	if id == "" {
 		return // not in a container: stacks reach the API some other way
 	}
+	joinAPINetworkWith(id, listen, stderr, func(args ...string) (string, error) {
+		out, err := exec.CommandContext(ctx, "docker", args...).CombinedOutput() //nolint:gosec // fixed arguments, a 64-hex container ID
+		return strings.TrimSpace(string(out)), err
+	})
+}
+
+func joinAPINetworkWith(id, listen string, stderr io.Writer, docker func(args ...string) (string, error)) {
+	// A container of another Docker: NepFleet in Docker in Docker, or with
+	// another machine's socket. This Docker can't connect it to anything.
+	if out, err := docker("container", "inspect", "--format", "{{.Id}}", id); err != nil {
+		if strings.Contains(strings.ToLower(out), "no such container") {
+			fmt.Fprintf(stderr, "nepfleet: this server's container isn't one of the Docker it manages (Docker in Docker?), so stacks on %s can't reach the API\n", render.APINetwork)
+		} else {
+			fmt.Fprintf(stderr, "nepfleet: joining network %s: %s\n", render.APINetwork, firstLine(out))
+		}
+		return
+	}
 	if host, _, err := net.SplitHostPort(listen); err == nil {
 		if ip := net.ParseIP(host); host == "localhost" || (ip != nil && ip.IsLoopback()) {
 			fmt.Fprintf(stderr, "nepfleet: listening on %s, so stacks on %s can't reach the API; listen on :<port> inside the container\n", listen, render.APINetwork)
 		}
-	}
-	docker := func(args ...string) (string, error) {
-		out, err := exec.CommandContext(ctx, "docker", args...).CombinedOutput() //nolint:gosec // fixed arguments, a 64-hex container ID
-		return strings.TrimSpace(string(out)), err
 	}
 	if _, err := docker("network", "inspect", render.APINetwork); err != nil {
 		args := []string{"network", "create", "--internal"}
