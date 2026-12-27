@@ -64,6 +64,27 @@ func updateSummary(updates []imageUpdate) string {
 	return strings.Join(parts, ", ")
 }
 
+// rebuiltBuilds names the rebuilt images' new digests, sorted: the builds an
+// automatic update would take.
+func rebuiltBuilds(updates []imageUpdate) string {
+	var b []string
+	for _, u := range updates {
+		if u.Rebuilt {
+			b = append(b, u.Image+":"+u.Current+"@"+u.Digest)
+		}
+	}
+	slices.Sort(b)
+	return strings.Join(b, " ")
+}
+
+// rejectedBefore says whether an automatic update to exactly these builds
+// failed here before. Kept with what notifiedOnce remembers; if it's lost,
+// the build is tried once more.
+func rejectedBefore(stateDir, stack, builds string) bool {
+	seen, err := readNotified(filepath.Join(stateDir, "updates", "notified.json"))
+	return err == nil && builds != "" && seen[stack+" (rejected)"] == builds
+}
+
 // notifiedOnce remembers what was last said per stack, so a timer doesn't repeat it.
 //
 // A file that can't be read counts as said: better one message missed than
@@ -231,6 +252,23 @@ func runUpdates(ctx context.Context, c common, names []string, now bool, wait ti
 					Title: name + " has updates waiting", Message: summary + "; waiting: " + why})
 			}
 		case updateApply:
+			// A build that already failed its health gate here isn't tried
+			// again on every round, each time stopping the stack: only once
+			// the registry has a newer one.
+			builds := rebuiltBuilds(updates)
+			if rejectedBefore(e.stateDir, name, builds) {
+				const why = "this build wasn't healthy here and was rolled back; a newer build is tried by itself"
+				fmt.Fprintf(stdout, "%s: %s, waiting: %s\n", name, summary, why)
+				first, err := notifiedOnce(e.stateDir, name+" (waiting)", summary+" "+builds)
+				if err != nil {
+					fmt.Fprintf(stderr, "%s: ⚠ %v\n", name, err)
+				}
+				if first {
+					e.emit(n, stdout, notify.Event{Name: "update.waiting", Severity: notify.Warning, Stack: name,
+						Title: name + " has updates waiting", Message: summary + "; waiting: " + why})
+				}
+				continue
+			}
 			fmt.Fprintf(stdout, "%s: %s; updating\n", name, summary)
 			// Never by itself: anything that needs someone to say yes waits for them.
 			check := func(p *deploy.Plan) error {
@@ -244,6 +282,20 @@ func runUpdates(ctx context.Context, c common, names []string, now bool, wait ti
 			o := applyOptions{yes: true, wait: wait, updateLock: true, keepPin: rolledBack(e, s), check: check, noProgress: true}
 			if err := runApply(ctx, c, []string{name}, o, stdout, stderr); err != nil {
 				errs = append(errs, err)
+				// Only a build that ran and wasn't healthy waits for a newer
+				// one (or a person's apply --update-lock); one that failed
+				// to pull, say on a network outage, is tried next round.
+				if !errors.Is(err, deploy.ErrRolledBack) {
+					continue
+				}
+				if _, rerr := notifiedOnce(e.stateDir, name+" (rejected)", builds); rerr != nil {
+					fmt.Fprintf(stderr, "%s: ⚠ %v\n", name, rerr)
+				}
+				const why = "this build wasn't healthy here and was rolled back; a newer build is tried by itself"
+				if first, _ := notifiedOnce(e.stateDir, name+" (waiting)", summary+" "+builds); first {
+					e.emit(n, stdout, notify.Event{Name: "update.waiting", Severity: notify.Warning, Stack: name,
+						Title: name + " has updates waiting", Message: summary + "; waiting: " + why})
+				}
 				continue
 			}
 			commitAPIApply(c, name, "automatic updates", stdout)
