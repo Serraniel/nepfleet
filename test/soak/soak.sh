@@ -8,7 +8,15 @@
 # Usage: soak.sh <report-dir> [DURATION [INTERVAL]]      (defaults: 24h 15m)
 #   Stack flags (--fleet, --state, --host) come from NEPFLEET_FLEET,
 #   NEPFLEET_STATE and NEPFLEET_HOST, as for nepfleet itself.
-# Exits 1 if any report found a difference. summary.txt lists them.
+# Each report is one of:
+#   clean       every stack runs as the repository says
+#   DIFFERS     a stack runs otherwise: drift
+#   UNCHECKED   no difference found, but some stacks couldn't be compared
+#               (a template fetch timed out, Docker didn't answer, …)
+#   FAILED      verify gave no report at all
+# Telling them apart needs jq; without it, every unclean report is DIFFERS.
+# Exits 1 if any report found a difference, 2 if none did but some weren't
+# complete (UNCHECKED or FAILED). summary.txt lists them.
 set -euo pipefail
 OUT=$1; DURATION=${2:-24h}; INTERVAL=${3:-15m}
 NF=${NEPFLEET:-nepfleet}
@@ -20,8 +28,18 @@ seconds() { # 24h, 15m, 90s, 2d → seconds
 }
 mkdir -p "$OUT"
 end=$(( $(date +%s) + $(seconds "$DURATION") ))
-runs=0; drift=0
+runs=0; drift=0; partial=0
 : > "$OUT/summary.txt"
+# kind REPORT: DIFFERS, UNCHECKED or FAILED for a report verify rejected.
+kind() {
+  command -v jq >/dev/null || { echo DIFFERS; return; }
+  jq -e '.stacks' "$1" >/dev/null 2>&1 || { echo FAILED; return; }
+  if jq -e '[.stacks[] | (.findings // []) | length] | add // 0 | . > 0' "$1" >/dev/null; then
+    echo DIFFERS
+  else
+    echo UNCHECKED
+  fi
+}
 while :; do
   at=$(date -u +%Y%m%dT%H%M%SZ)
   runs=$((runs + 1))
@@ -29,12 +47,14 @@ while :; do
     echo "$at clean" | tee -a "$OUT/summary.txt"
     rm -f "$OUT/$at.err"
   else
-    drift=$((drift + 1))
-    echo "$at DIFFERS (see $at.json, $at.err)" | tee -a "$OUT/summary.txt"
+    k=$(kind "$OUT/$at.json")
+    if [ "$k" = DIFFERS ]; then drift=$((drift + 1)); else partial=$((partial + 1)); fi
+    echo "$at $k (see $at.json, $at.err)" | tee -a "$OUT/summary.txt"
     "$NF" verify >> "$OUT/summary.txt" 2>&1 || true
   fi
   [ "$(date +%s)" -lt "$end" ] || break
   sleep "$(seconds "$INTERVAL")"
 done
-echo "$runs runs, $drift with differences" | tee -a "$OUT/summary.txt"
-[ "$drift" -eq 0 ]
+echo "$runs runs, $drift with differences, $partial incomplete" | tee -a "$OUT/summary.txt"
+[ "$drift" -eq 0 ] || exit 1
+[ "$partial" -eq 0 ] || exit 2
