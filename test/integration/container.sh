@@ -60,4 +60,6 @@ curl -fs -o /dev/null http://127.0.0.1:17480/healthz || fail "API did not start"
 for _ in $(seq 30); do [ "$(docker inspect -f '{{.State.Health.Status}}' "$(docker compose -p $P ps -q nepfleet)")" = healthy ] && break; sleep 2; done
 [ "$(docker inspect -f '{{.State.Health.Status}}' "$(docker compose -p $P ps -q nepfleet)")" = healthy ] || fail "container health check does not pass"
 [ "$(docker inspect -f '{{index .Config.Labels "neptide.enable"}}' "$(docker compose -p $P ps -q nepfleet)")" = true ] || fail "not opted in to neptide updates"
+# A pinned install takes its line's patch releases by itself (#334).
+[ "$(docker inspect -f '{{index .Config.Labels "neptide.track"}}' "$(docker compose -p $P ps -q nepfleet)")" = patch ] || fail "neptide.track is not patch"
 echo PASS
