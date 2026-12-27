@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+
+	"github.com/Serraniel/nepfleet/internal/atomicfile"
 )
 
 // Settings are the app's choices the daemon keeps.
@@ -45,7 +47,7 @@ func (s *Server) saveSettings(st Settings) error {
 	if err := os.MkdirAll(s.Dir, 0o700); err != nil {
 		return err
 	}
-	return os.WriteFile(s.settingsPath(), raw, 0o600)
+	return atomicfile.WriteFile(s.settingsPath(), raw, 0o600)
 }
 
 // checkFleetDir: an absolute folder with a fleet.yaml, or "" for none.
