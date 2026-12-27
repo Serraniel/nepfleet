@@ -131,7 +131,7 @@ func (c common) open() (*env, error) {
 		common:   c,
 		fleet:    f,
 		store:    secrets.SOPS{Recipients: f.Spec.Secrets.Age},
-		resolver: &source.Resolver{Fleet: f, Offline: c.offline},
+		resolver: &source.Resolver{Fleet: f, Offline: c.offline, Warn: os.Stderr},
 	}, nil
 }
 
