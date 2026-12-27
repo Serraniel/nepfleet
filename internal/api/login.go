@@ -211,7 +211,8 @@ func (a *Accounts) signIn(w http.ResponseWriter, u *auth.User) error {
 }
 
 // sessionToken is who a session cookie stands for, shaped like a token so all
-// endpoints treat both alike. A person may do everything, on every stack.
+// endpoints treat both alike. Its scope and stacks are the person's role, read
+// on every request, so a changed role counts at once.
 func (a *Accounts) sessionToken(r *http.Request) (auth.Token, bool) {
 	if a == nil {
 		return auth.Token{}, false
@@ -225,11 +226,12 @@ func (a *Accounts) sessionToken(r *http.Request) (auth.Token, bool) {
 		return auth.Token{}, false
 	}
 	// Removing a user takes effect at once, not at the next restart.
-	if _, err := a.Users.ByID(uid); err != nil {
+	u, err := a.Users.ByID(uid)
+	if err != nil {
 		a.Sessions.End(c.Value)
 		return auth.Token{}, false
 	}
-	return auth.Token{ID: "session", Name: name, Scope: auth.ScopeAdmin}, true
+	return auth.Token{ID: "session", Name: name, Scope: u.EffectiveRole(), Stacks: u.Stacks}, true
 }
 
 // sameOrigin stops other sites' pages from using a session: SameSite already
@@ -291,8 +293,13 @@ func (a *Accounts) routes(mux *http.ServeMux, l *limiter, o Options, origins []s
 	}
 	mux.HandleFunc("GET /api/v1/auth/status", func(w http.ResponseWriter, r *http.Request) {
 		t, ok := a.sessionToken(r)
+		stacks := t.Stacks
+		if stacks == nil {
+			stacks = []string{}
+		}
 		writeJSON(w, map[string]any{"setupNeeded": a.setupNeeded(), "signedIn": ok, "name": t.Name, "totp": ok && a.totpOn(r),
-			"oidc": a.OIDC != nil, "passkeys": a.WebAuthn != nil, "external": ok && a.isExternal(r)})
+			"oidc": a.OIDC != nil, "passkeys": a.WebAuthn != nil, "external": ok && a.isExternal(r),
+			"role": t.Scope, "stacks": stacks})
 	})
 	mux.HandleFunc("POST /api/v1/auth/logout", func(w http.ResponseWriter, r *http.Request) {
 		if !sameOrigin(r, origins) {
@@ -350,6 +357,7 @@ func (a *Accounts) routes(mux *http.ServeMux, l *limiter, o Options, origins []s
 			return err
 		}
 		c.user.Credentials = []webauthn.Credential{*cred}
+		c.user.Role = auth.ScopeAdmin // the first person runs the server
 		if err := a.Users.Add(c.user, true); err != nil {
 			return err
 		}

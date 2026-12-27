@@ -123,6 +123,11 @@ func requireAuth(o Options, l *limiter, scope string, next http.HandlerFunc) htt
 					http.Error(w, "origin not allowed", http.StatusForbidden)
 					return
 				}
+				// A person's role, as a token's scope.
+				if !t.Allows(scope, "") {
+					http.Error(w, "your role ("+t.Scope+") does not allow this; an admin can change it", http.StatusForbidden)
+					return
+				}
 				next(w, r.WithContext(context.WithValue(r.Context(), ctxKey{}, t)))
 				return
 			}

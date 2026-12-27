@@ -137,9 +137,9 @@ func registerRemove(mux *http.ServeMux, o Options, l *limiter, js *jobs) {
 			return
 		}
 		t, _ := TokenFrom(r.Context())
-		// Deleting data can't be undone: for a token, only an admin one.
-		if req.DeleteData && t.ID != "session" && t.Scope != auth.ScopeAdmin {
-			http.Error(w, "deleting a stack's data needs an admin token, or signing in", http.StatusForbidden)
+		// Deleting data can't be undone: only an admin, person or token.
+		if req.DeleteData && t.Scope != auth.ScopeAdmin {
+			http.Error(w, "deleting a stack's data needs an admin token, or signing in as an admin", http.StatusForbidden)
 			return
 		}
 		if req.DeleteData && req.Confirm != name {

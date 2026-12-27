@@ -29,7 +29,7 @@ Before it can be public, it needs:
 
 ## API tokens
 
-Programs authenticate with API tokens: scripts, CI, a Homepage widget, the UI while it is being developed. People sign in with passkeys or OIDC.
+Programs authenticate with API tokens: scripts, CI, a Homepage widget, the UI while it is being developed. People sign in with passkeys or OIDC, and have a role with the same scopes as tokens (read, apply, edit, admin, optionally limited to stacks); someone new through an identity provider starts as read ([roles](api.md#signing-in)).
 
 ```sh
 nepfleet token create --name ci --scope read --stack web,db --expires 30d   # prints the token once
@@ -74,7 +74,7 @@ Reviewed against the code on 2026-11-07. It covers what exists: one server on on
 | A stolen `read` token | Plans mask secrets. No changes possible. Expiry, and `--stack` limits. | It reads the fleet's structure, images and non-secret values. Revoke it with `nepfleet token revoke`. |
 | A stolen `notify` token | It reads nothing and changes nothing. Alerts are capped in size, and deduplicated like every notification. Expiry. | **It can send false alerts,** or many different ones, to the fleet's channels. Revoke it with `nepfleet token revoke`. |
 | A stolen `edit` token | Edits are commits, named after the token, and the server log records them. Only a stack's own files can be changed (no encrypted values, no `lock.yaml`, nothing outside the stack, no symlinks). Expiry, and `--stack` limits, which also refuse new references to other stacks' values and secrets. Edits don't apply by themselves. | **It can change what runs:** with `apply` included, it can deploy any container on that host, and Docker access is root. Give it out sparingly, with short expiry. |
-| A stolen session (a person) | Editing needs a sign-in or passkey verification within the last 5 minutes, so a session alone can't change what runs once that time is up. Sessions end after 12 hours. | Within those 5 minutes, what an `edit` token can do. |
+| A stolen session (a person) | Editing needs a sign-in or passkey verification within the last 5 minutes, so a session alone can't change what runs once that time is up. Sessions end after 12 hours. A person's role bounds it, so give people no more than they need. | Within those 5 minutes, what the person's role allows. |
 | A stolen `apply` token | Only what is in the fleet repository gets applied, and destructive changes need confirming. The server log records each apply. | **It can redeploy, and by timing it, disrupt stacks.** It can't change files: that takes `edit`. Job logs show server paths. |
 | A malicious web page in the browser | Tokens go in a header, never a cookie, so a page can't use them by itself. CORS allows exact origins only. The UI keeps tokens in memory or this tab's session storage. | A script running in the UI's origin could read a token: keep the UI on its own origin. |
 | A malicious template or compose file | Templates are data and run no host commands. Plans show every change before it applies. | **A compose file can mount the host or run privileged, which is root.** Reviewing plans and choosing template sources is the defence: NepFleet doesn't restrict what compose allows. |
