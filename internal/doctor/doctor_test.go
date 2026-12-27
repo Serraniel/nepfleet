@@ -18,6 +18,9 @@ func (f fakeDocker) Run(_ context.Context, _ string, args ...string) ([]byte, er
 			if out == "ERR" {
 				return nil, errors.New("failed")
 			}
+			if msg, ok := strings.CutPrefix(out, "ERR:"); ok {
+				return nil, errors.New(msg)
+			}
 			return []byte(out), nil
 		}
 	}
@@ -188,6 +191,37 @@ func TestArchitecturesWithEmulation(t *testing.T) {
 	// A pulled image counts as what it is, without asking the registry.
 	d["image inspect"] = "linux arm64 v8\n"
 	check(map[string]Status{"amd-only:1": OK, "multi:1": OK, "private:1": OK})
+}
+
+// An image whose platforms can't be known says why in the registry's own
+// words, not with a guess: a digest the registry doesn't have isn't a
+// private registry.
+func TestArchitecturesSayWhyTheyCouldNotVerify(t *testing.T) {
+	d := fakeDocker{
+		"info --format":           "x86_64\n",
+		"version --format":        "amd64\n",
+		"image inspect":           "ERR",
+		"manifest inspect gone":   "ERR:docker manifest inspect gone@sha256:0000: exit status 1: no such manifest: docker.io/library/gone@sha256:0000",
+		"manifest inspect single": `{"schemaVersion":2,"config":{}}`,
+	}
+	got := map[string]string{}
+	for _, a := range Architectures(context.Background(), env(d, map[string]string{}), []string{"gone@sha256:0000", "single:1"}) {
+		if a.Status != Warn {
+			t.Errorf("%s: %v, want Warn", a.Image, a.Status)
+		}
+		got[a.Image] = a.Detail
+	}
+	if !strings.Contains(got["gone@sha256:0000"], "no such manifest: docker.io/library/gone@sha256:0000") {
+		t.Errorf("missing digest: %q", got["gone@sha256:0000"])
+	}
+	if !strings.Contains(got["single:1"], "single-platform") {
+		t.Errorf("single-platform image: %q", got["single:1"])
+	}
+	for img, detail := range got {
+		if strings.Contains(detail, "private registry") {
+			t.Errorf("%s still guesses: %q", img, detail)
+		}
+	}
 }
 
 func TestThirtyTwoBitImagesOnlyWarn(t *testing.T) {

@@ -117,6 +117,26 @@ var (
 	// stack's monitors (its grace period is a minute).
 	monitorWait  = 2 * time.Minute
 	monitorEvery = 10 * time.Second
+	// caddySites are the host names the Caddy stack s serves now, from its
+	// admin API.
+	caddySites = func(ctx context.Context, s *fleet.Stack) (map[string]bool, error) {
+		has, err := askCaddy(ctx, nil, deploy.Docker{}, s)
+		if err != nil {
+			return nil, err
+		}
+		out := map[string]bool{}
+		for n := range has {
+			out[n] = true
+		}
+		return out, nil
+	}
+	// caddyWait is how long a removal waits for Caddy to stop serving the
+	// stack's names before deleting their records: caddy-docker-proxy drops
+	// a site a few seconds after its container goes. A name it still serves
+	// then comes from somewhere else (a hand-written site, a container
+	// NepFleet didn't label), and its record stays.
+	caddyWait  = time.Minute
+	caddyEvery = 5 * time.Second
 )
 
 var (
@@ -1026,9 +1046,19 @@ func (e *env) removeDNS(ctx context.Context, t *dnsTarget) (removed, kept []stri
 	if err != nil {
 		return nil, keepAll("check and delete it by hand if it points here"), err
 	}
+	names, served, warn := stillServed(ctx, t)
+	for _, n := range served {
+		kept = append(kept, "DNS "+n+": Caddy still serves it, from outside this stack (a hand-written site, or a container NepFleet didn't label), so its record stays")
+	}
+	if warn != "" {
+		kept = append(kept, warn)
+	}
+	if len(names) == 0 {
+		return nil, kept, nil
+	}
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
-	res, err := dnsrec.Prune(ctx, p, t.zone, t.names, ours)
+	res, err := dnsrec.Prune(ctx, p, t.zone, names, ours)
 	for _, d := range res.Deleted {
 		removed = append(removed, "DNS "+d+" at "+t.provider)
 	}
@@ -1036,6 +1066,38 @@ func (e *env) removeDNS(ctx context.Context, t *dnsTarget) (removed, kept []stri
 		kept = append(kept, "DNS "+k)
 	}
 	return removed, kept, err
+}
+
+// stillServed waits up to caddyWait for the fleet's Caddy to stop serving
+// t's names, and splits them into those whose records may go and those
+// Caddy still serves. If Caddy can't be asked, every name may go, as before
+// this check, and warn says so.
+func stillServed(ctx context.Context, t *dnsTarget) (gone, served []string, warn string) {
+	deadline := time.Now().Add(caddyWait)
+	for {
+		actx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		sites, err := caddySites(actx, t.caddy)
+		cancel()
+		if err != nil {
+			return t.names, nil, fmt.Sprintf("DNS: %s couldn't be asked which sites it still serves (%v), so the records were deleted without that check", t.caddy.Metadata.Name, err)
+		}
+		gone, served = nil, nil
+		for _, n := range t.names {
+			if sites[strings.ToLower(n)] {
+				served = append(served, n)
+			} else {
+				gone = append(gone, n)
+			}
+		}
+		if len(served) == 0 || !time.Now().Before(deadline) {
+			return gone, served, ""
+		}
+		select {
+		case <-ctx.Done():
+			return gone, served, ""
+		case <-time.After(caddyEvery):
+		}
+	}
 }
 
 // removeSignOn deletes the stack's client in the fleet's identity provider,
