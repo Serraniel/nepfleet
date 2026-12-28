@@ -540,7 +540,7 @@ func (e *env) planDNS(r *removal, p *api.RemovalPlan, all []*fleet.Stack, target
 			own = append(own, n)
 		}
 	}
-	names = e.notServedElsewhere(p, all, target, own)
+	names = own
 	if len(names) == 0 {
 		return
 	}
@@ -567,8 +567,10 @@ func (e *env) planDNS(r *removal, p *api.RemovalPlan, all []*fleet.Stack, target
 		manual("NepFleet can't delete records at "+provider+"; delete it by hand", names...)
 		return
 	}
+	// Only now, when records would be deleted: it renders every stack of
+	// the other hosts.
 	t := &dnsTarget{caddy: caddy, provider: provider, zone: zone}
-	for _, n := range names {
+	for _, n := range e.notServedElsewhere(p, all, target, names) {
 		if strings.HasSuffix(n, "."+zone) {
 			t.names = append(t.names, n)
 		} else {
