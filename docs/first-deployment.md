@@ -156,7 +156,7 @@ git push
 | Task | Command |
 |---|---|
 | See a stack's versions | `nepfleet history vaultwarden` (▶ marks the running one, ✓ those that ran stably) |
-| Check that Docker still runs what the repository says | `nepfleet verify` (`--json` for scripts; exits 1 on any difference) |
+| Check that Docker still runs what the repository says | `nepfleet verify` (`--json` for scripts; exits 1 on any difference, or when part of the fleet couldn't be checked; the last line says which) |
 | Roll back | `nepfleet rollback vaultwarden [commit]`: restores, commits, applies |
 | Go back to what worked | `nepfleet rollback --last-good vaultwarden`, see [Restore a working state](restore-working-state.md) |
 | Update images | `nepfleet plan --update-lock`, then `nepfleet apply --update-lock` |

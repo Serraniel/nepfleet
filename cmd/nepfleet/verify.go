@@ -47,6 +47,10 @@ type stackReport struct {
 // errDrift makes verify exit non-zero; the report has said what differs.
 var errDrift = errors.New("the fleet differs from its repository")
 
+// errUnchecked: nothing that was checked differs, but not everything could
+// be checked. It exits 1 as well, as verify can't say the fleet is clean.
+var errUnchecked = errors.New("nothing that was checked differs from the repository, but not everything could be checked")
+
 func cmdVerify(args []string, stdout, stderr io.Writer) error {
 	var c common
 	fs := flag.NewFlagSet("verify", flag.ContinueOnError)
@@ -74,10 +78,7 @@ func cmdVerify(args []string, stdout, stderr io.Writer) error {
 	} else {
 		printVerify(stdout, rep)
 	}
-	if !rep.Clean {
-		return errDrift
-	}
-	return nil
+	return rep.outcome()
 }
 
 // verify compares the named stacks, or all of this host, with what Docker
@@ -210,13 +211,11 @@ func fileFindings(p *deploy.Plan) []deploy.Finding {
 }
 
 func printVerify(w io.Writer, rep *verifyReport) {
-	drifted := 0
 	for _, s := range rep.Stacks {
 		if s.Clean {
 			fmt.Fprintf(w, "✓ %s\n", s.Stack)
 			continue
 		}
-		drifted++
 		fmt.Fprintf(w, "✗ %s\n", s.Stack)
 		if s.Error != "" {
 			fmt.Fprintf(w, "    couldn't compare it: %s\n", strings.ReplaceAll(s.Error, "\n", "\n    "))
@@ -242,13 +241,54 @@ func printVerify(w io.Writer, rep *verifyReport) {
 			at += " with uncommitted changes"
 		}
 	}
+	drifted, unchecked := rep.counts()
+	n := len(rep.Stacks)
+	var parts []string
+	switch {
+	case drifted > 0:
+		parts = append(parts, fmt.Sprintf("%d of %d stacks differ from %s", drifted, n, at))
+	case unchecked > 0:
+		parts = append(parts, fmt.Sprintf("%d of %d stacks run as %s says", n-unchecked, n, at))
+	default:
+		parts = append(parts, fmt.Sprintf("%d stacks run as %s says", n, at))
+	}
+	if unchecked > 0 {
+		parts = append(parts, fmt.Sprintf("%d couldn't be compared", unchecked))
+	}
+	if k := len(rep.Strays); k > 0 {
+		parts = append(parts, fmt.Sprintf("%d not in it", k))
+	}
+	switch k := len(rep.Errors); k {
+	case 0:
+	case 1:
+		parts = append(parts, "1 check couldn't run")
+	default:
+		parts = append(parts, fmt.Sprintf("%d checks couldn't run", k))
+	}
+	fmt.Fprintf(w, "\n%s\n", strings.Join(parts, "; "))
+}
+
+// counts are the stacks that differ and those that couldn't be compared.
+func (rep *verifyReport) counts() (drifted, unchecked int) {
+	for _, s := range rep.Stacks {
+		switch {
+		case len(s.Findings) > 0:
+			drifted++
+		case s.Error != "":
+			unchecked++
+		}
+	}
+	return drifted, unchecked
+}
+
+// outcome is verify's error: drift when something differs or runs without
+// a stack, errUnchecked when only some checks couldn't run. Both exit 1.
+func (rep *verifyReport) outcome() error {
 	if rep.Clean {
-		fmt.Fprintf(w, "\n%d stacks run as %s says\n", len(rep.Stacks), at)
-		return
+		return nil
 	}
-	fmt.Fprintf(w, "\n%d of %d stacks differ from %s", drifted, len(rep.Stacks), at)
-	if n := len(rep.Strays); n > 0 {
-		fmt.Fprintf(w, "; %d not in it", n)
+	if drifted, _ := rep.counts(); drifted > 0 || len(rep.Strays) > 0 {
+		return errDrift
 	}
-	fmt.Fprintln(w)
+	return errUnchecked
 }
