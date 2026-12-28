@@ -17,6 +17,7 @@ import (
 
 	"github.com/Serraniel/neptide/pkg/kuma"
 
+	"github.com/Serraniel/nepfleet/internal/deploy"
 	"github.com/Serraniel/nepfleet/internal/fleet"
 )
 
@@ -86,6 +87,43 @@ func TestAskCaddyAndHomepage(t *testing.T) {
 	}
 	if _, err = askCaddy(context.Background(), nil, execRunner{}, s); err == nil || !strings.Contains(err.Error(), "can't connect") {
 		t.Errorf("a Caddy that doesn't answer: %v", err)
+	}
+}
+
+// An integration that is slow once, as on a host under load, is asked again;
+// one that never answers says so, instead of "signal: killed".
+func TestAskIntegrationWaits(t *testing.T) {
+	setForTest(t, &integrationWait, 20*time.Millisecond)
+	s := &fleet.Stack{}
+	calls := 0
+	slowOnce := integration{has: func(ctx context.Context, _ *env, _ deploy.Runner, _ *fleet.Stack) (map[string]known, error) {
+		calls++
+		if calls == 1 {
+			<-ctx.Done()
+			return nil, errors.New("docker exec id1 wget: signal: killed")
+		}
+		return map[string]known{"a.example.org": {}}, nil
+	}}
+	if has, err := askIntegration(context.Background(), slowOnce, nil, nil, s); err != nil || len(has) != 1 || calls != 2 {
+		t.Errorf("slow once: %v, %v after %d calls", has, err, calls)
+	}
+	calls = 0
+	never := integration{has: func(ctx context.Context, _ *env, _ deploy.Runner, _ *fleet.Stack) (map[string]known, error) {
+		calls++
+		<-ctx.Done()
+		return nil, errors.New("docker exec id1 wget: signal: killed")
+	}}
+	_, err := askIntegration(context.Background(), never, nil, nil, s)
+	if err == nil || !strings.Contains(err.Error(), "didn't answer within 20ms, twice") || calls != 2 {
+		t.Errorf("never answers: %v after %d calls", err, calls)
+	}
+	calls = 0
+	refuses := integration{has: func(context.Context, *env, deploy.Runner, *fleet.Stack) (map[string]known, error) {
+		calls++
+		return nil, errors.New("docker exec: wget: can't connect")
+	}}
+	if _, err := askIntegration(context.Background(), refuses, nil, nil, s); err == nil || !strings.Contains(err.Error(), "can't connect") || calls != 1 {
+		t.Errorf("an error that isn't a timeout isn't retried: %v after %d calls", err, calls)
 	}
 }
 

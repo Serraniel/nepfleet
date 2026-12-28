@@ -64,9 +64,7 @@ func (e *env) verifyIntegrations(ctx context.Context, r deploy.Runner, labels ma
 			if t == nil || t.Name != in.template || (s.Spec.Target != e.host && s.Spec.Target != "local") {
 				continue
 			}
-			actx, cancel := context.WithTimeout(ctx, 30*time.Second)
-			has, err := in.has(actx, e, r, s)
-			cancel()
+			has, err := askIntegration(ctx, in, e, r, s)
 			if err != nil {
 				failed = append(failed, fmt.Sprintf("%s can't be asked what it knows: %v", s.Metadata.Name, err))
 				continue
@@ -97,6 +95,29 @@ func (e *env) verifyIntegrations(ctx context.Context, r deploy.Runner, labels ma
 		slices.SortFunc(f, func(a, b deploy.Finding) int { return strings.Compare(a.Service+a.Detail, b.Service+b.Detail) })
 	}
 	return found, failed, nil
+}
+
+// integrationWait bounds one question to an integration. It answers from
+// inside its own container, usually at once; only a host under heavy load
+// makes it wait.
+var integrationWait = 30 * time.Second
+
+// askIntegration asks an integration stack what it knows. A question that
+// runs out of time is asked once more, so a moment of load on the host
+// doesn't make verify unclean; any other error is returned at once.
+func askIntegration(ctx context.Context, in integration, e *env, r deploy.Runner, s *fleet.Stack) (map[string]known, error) {
+	for try := 1; ; try++ {
+		actx, cancel := context.WithTimeout(ctx, integrationWait)
+		has, err := in.has(actx, e, r, s)
+		timedOut := errors.Is(actx.Err(), context.DeadlineExceeded)
+		cancel()
+		switch {
+		case err == nil || !timedOut || ctx.Err() != nil:
+			return has, err
+		case try == 2:
+			return nil, fmt.Errorf("it didn't answer within %s, twice", integrationWait)
+		}
+	}
 }
 
 // caddyHosts are the host names of caddy-docker-proxy's site labels: caddy,
