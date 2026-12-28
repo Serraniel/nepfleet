@@ -428,6 +428,45 @@ func TestRemoveKeepsSharedDNSNames(t *testing.T) {
 	}
 }
 
+// A name a stack on another host serves keeps its records too: two hosts
+// behind one public address share them. One that can't be rendered leaves
+// the names to be checked by hand.
+func TestRemoveKeepsDNSNamesOfOtherHosts(t *testing.T) {
+	rt := newRemoveTest(t)
+	write := func(path, content string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(rt.dir, path)), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(rt.dir, path), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("stacks/mirror/stack.yaml", "apiVersion: nepfleet/v1alpha1\nkind: Stack\nmetadata: {name: mirror}\nspec:\n  target: b\n")
+	write("stacks/mirror/compose.yaml", "services:\n  web:\n    image: nginx:1.29-alpine\n    labels: {caddy: web.example.test}\n")
+	tgit(t, rt.dir, "add", "-A")
+	tgit(t, rt.dir, "commit", "-qm", "mirror on b", "--no-verify")
+	e, _ := rt.c.open()
+	r, err := e.planRemoval(context.Background(), "web")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(r.plan.DNS) != 0 || r.dns != nil || !strings.Contains(strings.Join(r.plan.DNSManual, "\n"), "web.example.test: also a site of mirror on b, so its record stays") {
+		t.Errorf("dns %v, manual %v", r.plan.DNS, r.plan.DNSManual)
+	}
+
+	write("stacks/mirror/stack.yaml", "apiVersion: nepfleet/v1alpha1\nkind: Stack\nmetadata: {name: mirror}\nspec:\n  target: b\n  template: {source: local, name: missing}\n")
+	tgit(t, rt.dir, "add", "-A")
+	tgit(t, rt.dir, "commit", "-qm", "mirror can't render", "--no-verify")
+	e, _ = rt.c.open()
+	if r, err = e.planRemoval(context.Background(), "web"); err != nil {
+		t.Fatal(err)
+	}
+	if len(r.plan.DNS) != 0 || !strings.Contains(strings.Join(r.plan.DNSManual, "\n"), "web.example.test: mirror on b can't be rendered, so it may serve this name too") {
+		t.Errorf("unrenderable: dns %v, manual %v", r.plan.DNS, r.plan.DNSManual)
+	}
+}
+
 // An apply that read the stacks before a removal took the lock skips the
 // removed stack instead of bringing it back.
 func TestApplySkipsAStackRemovedMeanwhile(t *testing.T) {
