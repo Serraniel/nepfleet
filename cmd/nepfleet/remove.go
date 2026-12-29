@@ -567,8 +567,10 @@ func (e *env) planDNS(r *removal, p *api.RemovalPlan, all []*fleet.Stack, target
 		manual("NepFleet can't delete records at "+provider+"; delete it by hand", names...)
 		return
 	}
+	// Only now, when records would be deleted: it renders every stack of
+	// the other hosts.
 	t := &dnsTarget{caddy: caddy, provider: provider, zone: zone}
-	for _, n := range names {
+	for _, n := range e.notServedElsewhere(p, all, target, names) {
 		if strings.HasSuffix(n, "."+zone) {
 			t.names = append(t.names, n)
 		} else {
@@ -580,6 +582,47 @@ func (e *env) planDNS(r *removal, p *api.RemovalPlan, all []*fleet.Stack, target
 		p.DNS = t.names
 		p.DNSProvider = provider
 	}
+}
+
+// notServedElsewhere are the names that no stack on another host serves,
+// by its files as the repository renders them. Two hosts behind one public
+// address share the records of a name both serve, so removing it from one
+// mustn't delete them. A stack that can't be rendered might serve any of
+// them: they are left to be checked by hand then.
+func (e *env) notServedElsewhere(p *api.RemovalPlan, all []*fleet.Stack, target string, names []string) []string {
+	if len(names) == 0 {
+		return nil
+	}
+	claimed := map[string]string{}
+	var unknown []string
+	for _, o := range all {
+		host := e.targetHost(o.Spec.Target)
+		if host == e.targetHost(target) {
+			continue
+		}
+		pr, err := e.prepare(o)
+		if err != nil {
+			unknown = append(unknown, o.Metadata.Name+" on "+host)
+			continue
+		}
+		for _, n := range siteNames(pr.out.Files[render.ComposeFile], render.EnvValues(pr.out.Files[render.EnvFile])) {
+			if _, ok := claimed[n]; !ok {
+				claimed[n] = o.Metadata.Name + " on " + host
+			}
+		}
+	}
+	var own []string
+	for _, n := range names {
+		switch other, ok := claimed[n]; {
+		case ok:
+			p.DNSManual = append(p.DNSManual, fmt.Sprintf("%s: also a site of %s, so its record stays", n, other))
+		case len(unknown) > 0:
+			p.DNSManual = append(p.DNSManual, fmt.Sprintf("%s: %s can't be rendered, so it may serve this name too; delete the record by hand if nothing else uses it", n, strings.Join(unknown, ", ")))
+		default:
+			own = append(own, n)
+		}
+	}
+	return own
 }
 
 // removalSteps are what the removal does with the defaults: a backup when
