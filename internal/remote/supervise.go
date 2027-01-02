@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"sync"
+	"time"
 )
 
 // Supervisor keeps an SSH agent answering for a process that runs for long
@@ -44,7 +45,7 @@ func (s *Supervisor) Agent() (sock string, pid int) {
 func (s *Supervisor) Ensure() (replaced string, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.sock != "" && AgentReachable(s.sock) {
+	if s.sock != "" && answers(s.sock) {
 		return "", nil
 	}
 	switch {
@@ -62,6 +63,26 @@ func (s *Supervisor) Ensure() (replaced string, err error) {
 	s.sock, s.pid, s.stop = sock, pid, stop
 	_ = os.Setenv("SSH_AUTH_SOCK", sock)
 	return replaced, nil
+}
+
+// busyWait is how long an agent that is there but doesn't answer (the machine
+// swaps) gets before it counts as hung and is replaced. A variable for tests.
+var busyWait = 30 * time.Second
+
+// answers says whether the agent on sock answers, giving a busy one busyWait:
+// only one that is gone, or hangs that long, is replaced, with its keys.
+func answers(sock string) bool {
+	deadline := time.Now().Add(busyWait)
+	for {
+		err := dialAgent(sock)
+		if err == nil {
+			return true
+		}
+		if agentGone(err) || !time.Now().Before(deadline) {
+			return false
+		}
+		time.Sleep(time.Second)
+	}
 }
 
 // Stop ends our own agent, if one is in use.

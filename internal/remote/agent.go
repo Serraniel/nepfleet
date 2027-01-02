@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -57,15 +58,25 @@ var ErrWrongPassphrase = errors.New("that passphrase doesn't unlock the key")
 
 // AgentReachable says whether an SSH agent answers on sock.
 func AgentReachable(sock string) bool {
-	if sock == "" {
-		return false
-	}
+	return sock != "" && dialAgent(sock) == nil
+}
+
+// dialAgent connects to an agent's socket once: nil when it answers. A
+// variable for tests.
+var dialAgent = func(sock string) error {
 	c, err := net.DialTimeout("unix", sock, time.Second) //nolint:gosec // a local agent socket of this user, not a network address
 	if err != nil {
-		return false
+		return err
 	}
-	_ = c.Close()
-	return true
+	return c.Close()
+}
+
+// agentGone says whether a failed dial means there is no agent any more:
+// nothing listens on the socket, or it is gone. Anything else (a timeout, a
+// full backlog) is an agent that is there but busy, as when the machine is
+// swapping: replacing that one would throw its unlocked keys away.
+func agentGone(err error) bool {
+	return errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, os.ErrNotExist)
 }
 
 // StartAgent runs an ssh-agent on a socket in dir, which only the owner may use,
@@ -119,7 +130,8 @@ func StartOwnAgent(dir string) (sock string, pid int, stop func(), err error) {
 	if err := cmd.Start(); err != nil {
 		return "", 0, nil, fmt.Errorf("starting ssh-agent: %w", err)
 	}
-	for range 50 {
+	// Within 10 s: on a machine that is swapping, a new agent takes a while.
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); {
 		if AgentReachable(sock) {
 			_ = os.WriteFile(pidFile, []byte(strconv.Itoa(cmd.Process.Pid)), 0o600)
 			return sock, cmd.Process.Pid, func() {
